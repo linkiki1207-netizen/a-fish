@@ -3,7 +3,7 @@
 import React, { useEffect, useState, useRef } from 'react'
 import { supabase } from '@/lib/supabase'
 import { useRouter } from 'next/navigation'
-import { Package, Trash2, Tag, Layers, Search, AlertCircle, Edit3, X, Check, DollarSign, Image as ImageIcon, FileText, Eye, EyeOff, Upload, Globe, Box, Flame, Snowflake, Clock } from 'lucide-react'
+import { Package, Trash2, Tag, Layers, Search, AlertCircle, Edit3, X, Check, DollarSign, Image as ImageIcon, FileText, Eye, EyeOff, Upload, Globe, Box, Flame, Snowflake, Clock, Plus } from 'lucide-react'
 
 export default function AdminProductsPage() {
   const router = useRouter()
@@ -11,7 +11,6 @@ export default function AdminProductsPage() {
   const [batches, setBatches] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
   
-  // 新的主分類與子分類篩選狀態
   const [activeMainTab, setActiveMainTab] = useState<'all' | 'overseas' | 'selected'>('all')
   const [activeSubTab, setActiveSubTab] = useState<string>('ALL')
   const [selectedBatchFilter, setSelectedBatchFilter] = useState<string>('ALL')
@@ -31,10 +30,12 @@ export default function AdminProductsPage() {
   const [uploadingImage, setUploadingImage] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
-  // 編輯時的分類狀態
+  // 編輯時的分類與批次狀態
   const [editMainCategory, setEditMainCategory] = useState<'overseas' | 'selected'>('overseas')
   const [editSubCategory, setEditSubCategory] = useState<string>('limited')
   const [editBatchId, setEditBatchId] = useState('')
+  const [showNewBatchInput, setShowNewBatchInput] = useState(false)
+  const [newBatchName, setNewBatchName] = useState('')
 
   const [updating, setUpdating] = useState(false)
   const [successMsg, setSuccessMsg] = useState('')
@@ -67,6 +68,32 @@ export default function AdminProductsPage() {
       alert('載入商品或批次失敗')
     } finally {
       setLoading(false)
+    }
+  }
+
+  const handleCreateBatch = async () => {
+    if (!newBatchName.trim()) {
+      alert('請輸入批次名稱')
+      return
+    }
+
+    try {
+      const { data, error } = await supabase
+        .from('batches')
+        .insert([{ name: newBatchName.trim(), status: 'active' }])
+        .select()
+
+      if (error) throw error
+
+      if (data && data[0]) {
+        setBatches([data[0], ...batches])
+        setEditBatchId(data[0].id)
+        setNewBatchName('')
+        setShowNewBatchInput(false)
+      }
+    } catch (err: any) {
+      console.error(err)
+      alert(`新增批次失敗：${err.message || '未知錯誤'}`)
     }
   }
 
@@ -189,16 +216,13 @@ export default function AdminProductsPage() {
 
     setUpdating(true)
     try {
-      let targetBatchName = editSubCategory === 'ambient' ? '常溫好物' : editSubCategory === 'refrigerated' ? '冷藏好物' : editSubCategory === 'frozen' ? '冷凍好物' : '限時下單'
-      let targetBatchId = null
-
-      if (editMainCategory === 'overseas' && editSubCategory === 'international') {
-        const found = batches.find(b => b.id === editBatchId)
-        if (found) {
-          targetBatchName = found.name
-          targetBatchId = found.id
-        }
-      }
+      const selectedBatch = batches.find(b => b.id === editBatchId)
+      let targetBatchName = selectedBatch ? selectedBatch.name : (
+        editMainCategory === 'selected' 
+          ? (editSubCategory === 'ambient' ? '常溫好物' : editSubCategory === 'refrigerated' ? '冷藏好物' : '冷凍好物')
+          : (editSubCategory === 'international' ? '各國連線' : '限時下單')
+      )
+      let targetBatchId = selectedBatch ? selectedBatch.id : null
 
       const variantsArray = editVariants
         ? editVariants.split('\n').map(v => v.trim()).filter(Boolean)
@@ -245,7 +269,6 @@ export default function AdminProductsPage() {
     return !((p.batch_id && endedBatchIds.has(p.batch_id)) || (p.batch_name && endedBatchNames.has(p.batch_name)))
   })
 
-  // 篩選邏輯
   const filteredProducts = validProducts.filter(p => {
     const mCat = p.main_category || 'overseas'
     const sCat = p.sub_category || 'limited'
@@ -294,7 +317,7 @@ export default function AdminProductsPage() {
         </div>
       )}
 
-      {/* 🌟 第一層主分類按鈕 */}
+      {/* 主分類按鈕 */}
       <div className="grid grid-cols-3 gap-3">
         <button
           onClick={() => { setActiveMainTab('all'); setActiveSubTab('ALL'); setSelectedBatchFilter('ALL'); }}
@@ -331,7 +354,7 @@ export default function AdminProductsPage() {
         </button>
       </div>
 
-      {/* 🌟 第二層子分類篩選導覽列 */}
+      {/* 第二層子分類導覽列 */}
       {activeMainTab === 'overseas' && (
         <div className="flex gap-2 bg-slate-900 p-2 rounded-2xl border border-slate-800">
           <button
@@ -382,7 +405,7 @@ export default function AdminProductsPage() {
         </div>
       )}
 
-      {/* 批次篩選（當選擇海外代購-各國連線時顯示） */}
+      {/* 批次篩選列 */}
       {activeMainTab === 'overseas' && activeSubTab === 'international' && (
         <div className="bg-slate-900 border border-slate-800 p-4 rounded-2xl space-y-2">
           <div className="text-xs font-bold text-emerald-400 flex items-center gap-1.5">
@@ -446,7 +469,7 @@ export default function AdminProductsPage() {
                     <div className="flex items-center gap-2">
                       <span className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700">
                         {mCat === 'overseas' ? (sCat === 'limited' ? '⏳ 海外代購・限時下單' : `🌍 ${p.batch_name || '各國連線'}`) : (
-                          sCat === 'ambient' ? '📦 嚴選好物・常溫' : sCat === 'refrigerated' ? '🔥 嚴選好物・冷藏' : '❄️ 嚴選好物・冷凍'
+                          sCat === 'ambient' ? `📦 嚴選好物・常溫 (${p.batch_name || '常溫好物'})` : sCat === 'refrigerated' ? `🔥 嚴選好物・冷藏 (${p.batch_name || '冷藏好物'})` : `❄️ 嚴選好物・冷凍 (${p.batch_name || '冷凍好物'})`
                         )}
                       </span>
                       {!isActive && (
@@ -621,20 +644,54 @@ export default function AdminProductsPage() {
                 )}
               </div>
 
-              {editMainCategory === 'overseas' && editSubCategory === 'international' && (
-                <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-emerald-400">所屬連線批次</label>
-                  <select
-                    value={editBatchId}
-                    onChange={(e) => setEditBatchId(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
+              {/* 🌟 3. 批次選擇與建立（已自動過濾掉已結束的批次） */}
+              <div className="space-y-2 p-3.5 bg-slate-950 border border-slate-800 rounded-2xl">
+                <div className="flex justify-between items-center">
+                  <label className="text-xs font-bold text-emerald-400 flex items-center gap-1.5">
+                    📌 3. 選擇所屬團購 / 連線批次
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowNewBatchInput(!showNewBatchInput)}
+                    className="text-[11px] text-emerald-400 hover:underline flex items-center gap-1 cursor-pointer font-semibold"
                   >
-                    {batches.map(b => (
-                      <option key={b.id} value={b.id}>{b.name}</option>
-                    ))}
-                  </select>
+                    <Plus className="w-3.5 h-3.5" /> {showNewBatchInput ? '取消新增' : '建立新批次'}
+                  </button>
                 </div>
-              )}
+
+                {showNewBatchInput && (
+                  <div className="flex gap-2 pt-1">
+                    <input
+                      type="text"
+                      placeholder="輸入新批次名稱..."
+                      value={newBatchName}
+                      onChange={(e) => setNewBatchName(e.target.value)}
+                      className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleCreateBatch}
+                      className="px-3 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-xl text-xs font-bold transition cursor-pointer"
+                    >
+                      確認建立
+                    </button>
+                  </div>
+                )}
+
+                <select
+                  value={editBatchId}
+                  onChange={(e) => setEditBatchId(e.target.value)}
+                  className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
+                >
+                  {batches.filter(b => b.status !== 'ended').length === 0 ? (
+                    <option value="">目前尚無進行中的批次，請點擊上方「建立新批次」</option>
+                  ) : (
+                    batches.filter(b => b.status !== 'ended').map(b => (
+                      <option key={b.id} value={b.id}>{b.name}</option>
+                    ))
+                  )}
+                </select>
+              </div>
 
               <div className="space-y-1.5">
                 <label className="text-xs font-bold text-slate-300">商品名稱</label>

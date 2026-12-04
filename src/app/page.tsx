@@ -4,8 +4,8 @@ import React, { useEffect, useState, Suspense } from 'react'
 import { supabase } from '@/lib/supabase'
 import { 
   CheckCircle, Truck, X, ShoppingCart, 
-  Radio, Tag, MessageSquare, LogOut, Lock, 
-  Package, ShieldCheck, Sparkles, Clock, CreditCard, Send, MapPin, ExternalLink, Archive, Boxes, Globe, User, Phone, Save, Info, ZoomIn, FileText, ChevronLeft, ChevronRight, Image as ImageIcon, Megaphone, Ticket, Box, Flame, Snowflake
+  MessageSquare, LogOut, Lock, 
+  Package, ShieldCheck, Sparkles, Clock, CreditCard, Send, MapPin, ExternalLink, Globe, Save, Info, ZoomIn, FileText, ChevronLeft, ChevronRight, Image as ImageIcon, Megaphone, Ticket, Box, Flame, Snowflake
 } from 'lucide-react'
 
 interface ProductVariant {
@@ -61,7 +61,6 @@ function StoreContent() {
   const [batches, setBatches] = useState<Batch[]>([])
   const [selectedBatchId, setSelectedBatchId] = useState<string>('ALL')
   
-  // 兩大主分類：海外代購、嚴選好物
   const [mainTab, setMainTab] = useState<'overseas' | 'selected'>('overseas')
   const [subTab, setSubTab] = useState<string>('limited')
 
@@ -165,7 +164,7 @@ function StoreContent() {
 
   const fetchSiteSettings = async () => {
     try {
-      const { data } = await supabase.from('site_settings').select('*').eq('id', 1).single()
+      const { data } = await supabase.from('site_settings').select('*').limit(1).single()
       if (data) {
         setAnnouncement(data.announcement || '')
         setShippingFeeSetting(Number(data.shipping_fee) || 60)
@@ -422,7 +421,19 @@ function StoreContent() {
     return []
   }
 
+  const isBatchEnded = (batchId?: string | null) => {
+    if (!batchId) return false
+    const batch = batches.find(b => b.id === batchId)
+    return batch ? batch.status === 'ended' : false
+  }
+
   const availableProducts = products.filter(p => !isSoldOut(p))
+
+  const countOverseasLimited = availableProducts.filter(p => getProductMainCategory(p) === 'overseas' && getProductSubCategory(p) === 'limited').length
+  const countOverseasInternational = availableProducts.filter(p => getProductMainCategory(p) === 'overseas' && getProductSubCategory(p) === 'international').length
+  const countSelectedAmbient = availableProducts.filter(p => getProductMainCategory(p) === 'selected' && getProductSubCategory(p) === 'ambient').length
+  const countSelectedRefrigerated = availableProducts.filter(p => getProductMainCategory(p) === 'selected' && getProductSubCategory(p) === 'refrigerated').length
+  const countSelectedFrozen = availableProducts.filter(p => getProductMainCategory(p) === 'selected' && getProductSubCategory(p) === 'frozen').length
 
   const filteredProducts = availableProducts.filter((p) => {
     const mCat = getProductMainCategory(p)
@@ -451,14 +462,39 @@ function StoreContent() {
       return
     }
 
+    if (isBatchEnded(product.batch_id)) {
+      alert('⚠️ 此批次已結束收單，無法再加入購物車！')
+      return
+    }
+
     const variants = extractVariants(product)
     const selectedVariant = selectedVariants[product.id] || (variants.length > 0 ? variants[0] : '')
     const isLive = getProductSubCategory(product) === 'limited'
     const batch = batches.find((b) => b.id === product.batch_id)
     const images = getProductImages(product)
     const batchIdVal = product.batch_id || null
-    const batchNameVal = batch ? batch.name : '嚴選好物'
+    const batchNameVal = batch ? batch.name : (getProductMainCategory(product) === 'selected' ? (getProductSubCategory(product) === 'ambient' ? '常溫好物' : getProductSubCategory(product) === 'refrigerated' ? '冷藏好物' : '冷凍好物') : '限時下單')
     const imgUrlVal = images.length > 0 ? images[0] : null
+
+    if (cart.length > 0) {
+      const existingBatchId = cart[0].batch_id || 'DEFAULT'
+      const currentBatchId = batchIdVal || 'DEFAULT'
+
+      if (existingBatchId !== currentBatchId) {
+        const confirmReplace = confirm(
+          `⚠️ 結帳限制提醒：\n\n您的購物車中已有其他批次／分類的商品（${cart[0].batch_name}）。\n不同批次會各自獨立為不同的訂單，無法在同一車合併結帳！\n\n是否要清空目前購物車，改為加入此新批次的商品？`
+        )
+        if (!confirmReplace) return
+
+        try {
+          await supabase.from('cart_items').delete().eq('user_id', lineUser.userId)
+          setCart([])
+        } catch (err) {
+          console.error(err)
+          return
+        }
+      }
+    }
 
     try {
       let query = supabase.from('cart_items').select('*').eq('user_id', lineUser.userId).eq('product_id', product.id)
@@ -519,6 +555,19 @@ function StoreContent() {
       return
     }
     if (cart.length === 0) return alert('購物車是空的！')
+
+    for (const item of cart) {
+      if (isBatchEnded(item.batch_id)) {
+        alert(`⚠️ 抱歉，「${item.batch_name}」批次已結束收單，無法送出訂單！`)
+        return
+      }
+    }
+
+    const uniqueBatches = Array.from(new Set(cart.map(item => item.batch_id || 'DEFAULT')))
+    if (uniqueBatches.length > 1) {
+      alert('⚠️ 結帳失敗：不同批次的商品會自動拆分出不同的訂單，請分開結帳！')
+      return
+    }
 
     const currentLineName = lineUser.displayName
     setSubmitting(true)
@@ -897,20 +946,20 @@ function StoreContent() {
 
   if (orderSuccess) {
     return (
-      <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-6">
-        <div className="bg-slate-900 border border-slate-800 p-8 rounded-3xl max-w-sm w-full text-center shadow-2xl space-y-4">
-          <div className="w-16 h-16 bg-emerald-500/10 border border-emerald-500/20 rounded-full flex items-center justify-center mx-auto text-emerald-400">
+      <div className="min-h-screen bg-[#FAF8F5] text-[#3E362E] flex items-center justify-center p-6">
+        <div className="bg-white border border-[#EAE3D9] p-8 rounded-3xl max-w-sm w-full text-center shadow-[0_12px_32px_rgba(62,54,46,0.08)] space-y-4">
+          <div className="w-16 h-16 bg-[#EBF2EE] border border-[#C5D8CE] rounded-full flex items-center justify-center mx-auto text-[#5A7D6C]">
             <CheckCircle className="w-8 h-8" />
           </div>
-          <h2 className="text-2xl font-bold text-white">🎉 登記成功！</h2>
-          <div className="bg-slate-950/80 p-4 rounded-2xl border border-slate-800 text-sm text-left space-y-2 font-mono">
-            <p className="text-slate-400">登記帳號：<span className="text-emerald-400 font-bold">{orderSuccess.lineName}</span></p>
-            <p className="text-slate-400">連線條數：<span className="text-slate-200">{orderSuccess.batchCount} 條連線</span></p>
-            <p className="text-slate-400">本次品項：<span className="text-slate-200">{orderSuccess.count} 件</span></p>
-            <p className="text-slate-400">預計總額：<span className="text-emerald-400 font-bold font-mono">NT$ {orderSuccess.total.toLocaleString()}</span></p>
+          <h2 className="text-2xl font-bold text-[#3E362E]">🎉 登記成功！</h2>
+          <div className="bg-[#FAF8F5] p-4 rounded-2xl border border-[#EAE3D9] text-sm text-left space-y-2 font-mono">
+            <p className="text-[#8C7D70]">登記帳號：<span className="text-[#8C6239] font-bold">{orderSuccess.lineName}</span></p>
+            <p className="text-[#8C7D70]">連線條數：<span className="text-[#3E362E] font-semibold">{orderSuccess.batchCount} 條連線</span></p>
+            <p className="text-[#8C7D70]">本次品項：<span className="text-[#3E362E] font-semibold">{orderSuccess.count} 件</span></p>
+            <p className="text-[#8C7D70]">預計總額：<span className="text-[#5A7D6C] font-bold">NT$ {orderSuccess.total.toLocaleString()}</span></p>
           </div>
-          <button onClick={() => setOrderSuccess(null)} className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl transition text-sm cursor-pointer">
-            繼續搶其他商品
+          <button onClick={() => setOrderSuccess(null)} className="w-full py-3.5 bg-[#8C6239] hover:bg-[#734F2C] text-white font-bold rounded-xl transition text-sm cursor-pointer shadow-sm">
+            繼續逛逛其他好物
           </button>
         </div>
       </div>
@@ -918,44 +967,46 @@ function StoreContent() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 p-4 md:p-8">
+    <div className="min-h-screen bg-[#FAF8F5] text-[#3E362E] p-4 md:p-8 selection:bg-[#E6DCD1] selection:text-[#3E362E]">
       <div className="max-w-6xl mx-auto space-y-6">
          
         {announcement && (
-          <div className="bg-gradient-to-r from-amber-500/10 via-amber-500/20 to-amber-500/10 border border-amber-500/30 rounded-2xl px-4 py-3 flex items-center gap-3 text-amber-300 text-xs md:text-sm font-bold shadow-md">
-            <Megaphone className="w-4 h-4 text-amber-400 flex-shrink-0 animate-bounce" />
+          <div className="bg-[#F4ECE1] border border-[#E2D3C1] rounded-2xl px-4 py-3 flex items-center gap-3 text-[#785330] text-xs md:text-sm font-bold shadow-xs">
+            <Megaphone className="w-4 h-4 text-[#A67649] flex-shrink-0 animate-bounce" />
             <span className="leading-relaxed">{announcement}</span>
           </div>
         )}
 
-        <header className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-slate-800/80 pb-5">
+        <header className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-[#EAE3D9] pb-5">
           <div>
-            <h1 className="text-2xl md:text-3xl font-black tracking-tight text-emerald-400 flex items-center gap-2">一条魚代購與嚴選</h1>
-            <p className="text-xs md:text-sm text-slate-400 mt-1 flex items-center gap-1.5 font-medium">
-              <Truck className="w-4 h-4 text-emerald-400" /> 海外代購與 7-11 常溫/冷藏/冷凍嚴選好物團購
+            <h1 className="text-2xl md:text-3xl font-black tracking-tight text-[#4A3B32] flex items-center gap-2">
+              一条魚選物所
+            </h1>
+            <p className="text-xs md:text-sm text-[#8C7D70] mt-1 flex items-center gap-1.5 font-medium">
+              <Truck className="w-4 h-4 text-[#A67649]" /> 海外代購與嚴選好物團購
             </p>
           </div>
 
           <div className="flex items-center gap-3 self-end sm:self-auto">
             {lineUser ? (
-              <div className="flex items-center gap-3 bg-slate-900 border border-slate-800 p-2 pr-4 rounded-2xl shadow-lg">
+              <div className="flex items-center gap-3 bg-white border border-[#EAE3D9] p-2 pr-4 rounded-2xl shadow-[0_2px_10px_rgba(62,54,46,0.04)]">
                 {lineUser.pictureUrl ? (
-                  <img src={lineUser.pictureUrl} alt={lineUser.displayName} className="w-8 h-8 rounded-full object-cover border border-emerald-500/30" />
+                  <img src={lineUser.pictureUrl} alt={lineUser.displayName} className="w-8 h-8 rounded-full object-cover border border-[#D5C7B8]" />
                 ) : (
-                  <div className="w-8 h-8 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center font-bold text-sm">{lineUser.displayName[0]}</div>
+                  <div className="w-8 h-8 rounded-full bg-[#F3ECE4] text-[#8C6239] flex items-center justify-center font-bold text-sm">{lineUser.displayName[0]}</div>
                 )}
                  
                 <button onClick={openMemberCenter} className="text-left group cursor-pointer">
-                  <span className="text-sm font-bold text-slate-200 block max-w-[110px] truncate group-hover:text-emerald-400 transition">{lineUser.displayName}</span>
-                  <span className="text-xs text-emerald-400">會員中心 ›</span>
+                  <span className="text-sm font-bold text-[#3E362E] block max-w-[110px] truncate group-hover:text-[#8C6239] transition">{lineUser.displayName}</span>
+                  <span className="text-xs text-[#8C6239] font-medium">會員中心 ›</span>
                 </button>
 
-                <button onClick={handleLineLogout} className="text-slate-500 hover:text-rose-400 pl-2.5 border-l border-slate-800 ml-1 cursor-pointer" title="登出">
+                <button onClick={handleLineLogout} className="text-[#A89B8E] hover:text-[#C86D51] pl-2.5 border-l border-[#EAE3D9] ml-1 cursor-pointer transition" title="登出">
                   <LogOut className="w-4 h-4" />
                 </button>
               </div>
             ) : (
-              <button onClick={() => setShowLoginPrompt(true)} className="flex items-center gap-2 bg-[#06C755] hover:bg-[#05b34c] text-white px-4 py-2.5 rounded-2xl text-sm font-bold transition shadow-lg shadow-emerald-950/40 cursor-pointer">
+              <button onClick={() => setShowLoginPrompt(true)} className="flex items-center gap-2 bg-[#06C755] hover:bg-[#05b34c] text-white px-4 py-2.5 rounded-2xl text-sm font-bold transition shadow-sm cursor-pointer">
                 <MessageSquare className="w-4 h-4 fill-white" />
                 <span>登入 LINE</span>
               </button>
@@ -966,55 +1017,54 @@ function StoreContent() {
                 if (!lineUser) setShowLoginPrompt(true)
                 else setIsCartOpen(true)
               }}
-              className="relative flex items-center gap-2 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-emerald-400 px-4 py-2.5 rounded-2xl text-sm font-semibold transition cursor-pointer"
+              className="relative flex items-center gap-2 bg-white hover:bg-[#F5EFE8] border border-[#DFD5C9] text-[#5C4938] px-4 py-2.5 rounded-2xl text-sm font-bold transition shadow-[0_2px_10px_rgba(62,54,46,0.04)] cursor-pointer"
             >
-              <ShoppingCart className="w-4 h-4" />
+              <ShoppingCart className="w-4 h-4 text-[#8C6239]" />
               <span>購物車</span>
-              {totalCount > 0 && <span className="bg-emerald-500 text-slate-950 text-xs px-2 py-0.5 rounded-full font-bold">{totalCount}</span>}
+              {totalCount > 0 && <span className="bg-[#8C6239] text-white text-xs px-2 py-0.5 rounded-full font-bold">{totalCount}</span>}
             </button>
           </div>
         </header>
 
+        {/* 奶油燕麥風歡迎橫幅 */}
         {lineUser ? (
-          <div className="bg-gradient-to-r from-emerald-950/60 via-slate-900 to-slate-900 border border-emerald-500/30 rounded-2xl p-4 md:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-lg">
+          <div className="bg-gradient-to-r from-[#F5EFE8] via-white to-[#F9F6F2] border border-[#E5DDD3] rounded-2xl p-4 md:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-[0_4px_20px_rgba(62,54,46,0.03)]">
             <div className="flex items-center gap-3.5">
-              <div className="w-11 h-11 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
+              <div className="w-11 h-11 rounded-xl bg-[#EFE6DC] border border-[#DFD2C3] flex items-center justify-center text-[#8C6239]">
                 <Sparkles className="w-5 h-5" />
               </div>
               <div>
-                <p className="text-sm md:text-base font-bold text-white flex items-center gap-2">🎉 歡迎回來，<span className="text-emerald-400">{lineUser.displayName}</span>！</p>
-                <p className="text-xs md:text-sm text-slate-400 mt-0.5">溫層商品請分開結帳（常溫、冷藏、冷凍獨立配送），隨時可查看訂單進度！</p>
+                <p className="text-sm md:text-base font-bold text-[#3E362E] flex items-center gap-2">🎉 歡迎回來，<span className="text-[#8C6239]">{lineUser.displayName}</span>！</p>
               </div>
             </div>
-            <button onClick={openMyOrdersModal} className="text-xs md:text-sm bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-emerald-400 px-4 py-2 rounded-xl font-medium transition whitespace-nowrap self-end sm:self-auto cursor-pointer">
+            <button onClick={openMyOrdersModal} className="text-xs md:text-sm bg-white hover:bg-[#F3ECE4] border border-[#DFD2C3] text-[#6B533B] px-4 py-2 rounded-xl font-bold transition whitespace-nowrap self-end sm:self-auto cursor-pointer shadow-2xs">
               查看我的訂單 ›
             </button>
           </div>
         ) : (
-          <div className="bg-slate-900/90 border border-amber-500/30 rounded-2xl p-4 md:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+          <div className="bg-white border border-[#E5DDD3] rounded-2xl p-4 md:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-[0_4px_20px_rgba(62,54,46,0.03)]">
             <div className="flex items-center gap-3.5">
-              <div className="w-11 h-11 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400">
+              <div className="w-11 h-11 rounded-xl bg-[#F4ECE1] border border-[#E2D3C1] flex items-center justify-center text-[#A67649]">
                 <Lock className="w-5 h-5" />
               </div>
               <div>
-                <p className="text-sm md:text-base font-bold text-slate-200">您尚未綁定 LINE 帳號</p>
-                <p className="text-xs md:text-sm text-slate-400 mt-0.5">您可隨意瀏覽各專區商品，登記搶單時請一鍵完成 LINE 綁定！</p>
+                <p className="text-sm md:text-base font-bold text-[#3E362E]">您尚未綁定 LINE 帳號</p>
               </div>
             </div>
-            <button onClick={() => setShowLoginPrompt(true)} className="text-xs md:text-sm bg-[#06C755] hover:bg-[#05b34c] text-white px-4 py-2.5 rounded-xl font-bold transition flex items-center gap-1.5 shadow-md shadow-emerald-950/30 whitespace-nowrap self-end sm:self-auto cursor-pointer">
+            <button onClick={() => setShowLoginPrompt(true)} className="text-xs md:text-sm bg-[#06C755] hover:bg-[#05b34c] text-white px-4 py-2.5 rounded-2xl font-bold transition flex items-center gap-1.5 shadow-sm whitespace-nowrap self-end sm:self-auto cursor-pointer">
               <MessageSquare className="w-4 h-4 fill-white" /> 立即使用 LINE 一鍵綁定
             </button>
           </div>
         )}
 
-        {/* 🌟 第一層主分類按鈕 (海外代購 / 嚴選好物，拿掉現貨專區) */}
+        {/* 主分類按鈕 */}
         <div className="grid grid-cols-2 gap-4">
           <button
             onClick={() => handleMainTabChange('overseas')}
-            className={`py-4 px-6 rounded-2xl font-black text-base md:text-lg transition flex items-center justify-center gap-2.5 cursor-pointer shadow-lg ${
+            className={`py-4 px-6 rounded-2xl font-black text-base md:text-lg transition flex items-center justify-center gap-2.5 cursor-pointer ${
               mainTab === 'overseas' 
-                ? 'bg-blue-600 text-white shadow-blue-950/50' 
-                : 'bg-slate-900 text-slate-300 border border-slate-800 hover:bg-slate-800'
+                ? 'bg-[#8C6239] text-white shadow-[0_8px_20px_rgba(140,98,57,0.22)]' 
+                : 'bg-white text-[#7A6B5D] border border-[#EAE3D9] hover:bg-[#F5EFE8]'
             }`}
           >
             <Globe className="w-6 h-6" /> 海外代購
@@ -1022,77 +1072,77 @@ function StoreContent() {
 
           <button
             onClick={() => handleMainTabChange('selected')}
-            className={`py-4 px-6 rounded-2xl font-black text-base md:text-lg transition flex items-center justify-center gap-2.5 cursor-pointer shadow-lg ${
+            className={`py-4 px-6 rounded-2xl font-black text-base md:text-lg transition flex items-center justify-center gap-2.5 cursor-pointer ${
               mainTab === 'selected' 
-                ? 'bg-emerald-600 text-white shadow-emerald-950/50' 
-                : 'bg-slate-900 text-slate-300 border border-slate-800 hover:bg-slate-800'
+                ? 'bg-[#5A7D6C] text-white shadow-[0_8px_20px_rgba(90,125,108,0.22)]' 
+                : 'bg-white text-[#7A6B5D] border border-[#EAE3D9] hover:bg-[#F5EFE8]'
             }`}
           >
             <Box className="w-6 h-6" /> 嚴選好物
           </button>
         </div>
 
-        {/* 🌟 第二層子分類按鈕 */}
+        {/* 第二層子分類按鈕 */}
         {mainTab === 'overseas' && (
-          <div className="flex gap-3 bg-slate-900/60 p-2 rounded-2xl border border-slate-800/80">
+          <div className="flex gap-3 bg-[#F2ECE4] p-2 rounded-2xl border border-[#E5DDD3]">
             <button
               onClick={() => setSubTab('limited')}
               className={`flex-1 py-2.5 px-4 rounded-xl text-sm font-bold transition flex items-center justify-center gap-2 cursor-pointer ${
-                subTab === 'limited' ? 'bg-rose-500 text-white shadow' : 'text-slate-400 hover:text-white'
+                subTab === 'limited' ? 'bg-[#C86D51] text-white shadow-sm' : 'text-[#7A6B5D] hover:text-[#3E362E]'
               }`}
             >
-              <Clock className="w-4 h-4" /> 限時下單
+              <Clock className="w-4 h-4" /> 限時下單 ({countOverseasLimited})
             </button>
             <button
               onClick={() => setSubTab('international')}
               className={`flex-1 py-2.5 px-4 rounded-xl text-sm font-bold transition flex items-center justify-center gap-2 cursor-pointer ${
-                subTab === 'international' ? 'bg-blue-500 text-white shadow' : 'text-slate-400 hover:text-white'
+                subTab === 'international' ? 'bg-[#8C6239] text-white shadow-sm' : 'text-[#7A6B5D] hover:text-[#3E362E]'
               }`}
             >
-              <Globe className="w-4 h-4" /> 各國連線
+              <Globe className="w-4 h-4" /> 各國連線 ({countOverseasInternational})
             </button>
           </div>
         )}
 
         {mainTab === 'selected' && (
-          <div className="flex gap-2 bg-slate-900/60 p-2 rounded-2xl border border-slate-800/80 overflow-x-auto">
+          <div className="flex gap-2 bg-[#F2ECE4] p-2 rounded-2xl border border-[#E5DDD3] overflow-x-auto">
             <button
               onClick={() => setSubTab('ambient')}
               className={`flex-1 min-w-[100px] py-2.5 px-3 rounded-xl text-sm font-bold transition flex items-center justify-center gap-2 cursor-pointer ${
-                subTab === 'ambient' ? 'bg-emerald-500 text-slate-950 shadow' : 'text-slate-400 hover:text-white'
+                subTab === 'ambient' ? 'bg-[#5A7D6C] text-white shadow-sm' : 'text-[#7A6B5D] hover:text-[#3E362E]'
               }`}
             >
-              <Box className="w-4 h-4" /> 常溫
+              <Box className="w-4 h-4" /> 常溫 ({countSelectedAmbient})
             </button>
             <button
               onClick={() => setSubTab('refrigerated')}
               className={`flex-1 min-w-[100px] py-2.5 px-3 rounded-xl text-sm font-bold transition flex items-center justify-center gap-2 cursor-pointer ${
-                subTab === 'refrigerated' ? 'bg-amber-500 text-slate-950 shadow' : 'text-slate-400 hover:text-white'
+                subTab === 'refrigerated' ? 'bg-[#C48B45] text-white shadow-sm' : 'text-[#7A6B5D] hover:text-[#3E362E]'
               }`}
             >
-              <Flame className="w-4 h-4" /> 冷藏
+              <Flame className="w-4 h-4" /> 冷藏 ({countSelectedRefrigerated})
             </button>
             <button
               onClick={() => setSubTab('frozen')}
               className={`flex-1 min-w-[100px] py-2.5 px-3 rounded-xl text-sm font-bold transition flex items-center justify-center gap-2 cursor-pointer ${
-                subTab === 'frozen' ? 'bg-cyan-500 text-slate-950 shadow' : 'text-slate-400 hover:text-white'
+                subTab === 'frozen' ? 'bg-[#5B879E] text-white shadow-sm' : 'text-[#7A6B5D] hover:text-[#3E362E]'
               }`}
             >
-              <Snowflake className="w-4 h-4" /> 冷凍
+              <Snowflake className="w-4 h-4" /> 冷凍 ({countSelectedFrozen})
             </button>
           </div>
         )}
 
-        {/* 批次篩選（僅在海外代購的各國連線中顯示） */}
+        {/* 批次篩選 */}
         {mainTab === 'overseas' && subTab === 'international' && availableBatches.length > 0 && (
           <div className="flex gap-2.5 pb-2 overflow-x-auto">
-            <button onClick={() => setSelectedBatchId('ALL')} className={`px-4 py-2 rounded-xl text-xs md:text-sm font-bold whitespace-nowrap transition-all cursor-pointer ${selectedBatchId === 'ALL' ? 'bg-emerald-500 text-slate-950' : 'bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800'}`}>
+            <button onClick={() => setSelectedBatchId('ALL')} className={`px-4 py-2 rounded-xl text-xs md:text-sm font-bold whitespace-nowrap transition-all cursor-pointer ${selectedBatchId === 'ALL' ? 'bg-[#3E362E] text-[#FAF8F5] shadow-xs' : 'bg-white text-[#7A6B5D] hover:text-[#3E362E] border border-[#EAE3D9]'}`}>
               全部國家 ({filteredProducts.length})
             </button>
             {availableBatches.map((b) => {
               const count = filteredProducts.filter((p) => p.batch_id === b.id).length
               return (
-                <button key={b.id} onClick={() => setSelectedBatchId(b.id)} className={`px-4 py-2 rounded-xl text-xs md:text-sm font-bold whitespace-nowrap transition-all cursor-pointer flex items-center gap-1.5 ${selectedBatchId === b.id ? 'bg-emerald-500 text-slate-950' : 'bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800'}`}>
+                <button key={b.id} onClick={() => setSelectedBatchId(b.id)} className={`px-4 py-2 rounded-xl text-xs md:text-sm font-bold whitespace-nowrap transition-all cursor-pointer flex items-center gap-1.5 ${selectedBatchId === b.id ? 'bg-[#3E362E] text-[#FAF8F5] shadow-xs' : 'bg-white text-[#7A6B5D] hover:text-[#3E362E] border border-[#EAE3D9]'}`}>
                   {getBatchBadgeWithFlag(b.id)} ({count})
                 </button>
               )
@@ -1101,9 +1151,9 @@ function StoreContent() {
         )}
 
         {loading ? (
-          <p className="text-slate-500 py-16 text-center text-sm md:text-base">載入商品中...</p>
+          <p className="text-[#8C7D70] py-16 text-center text-sm md:text-base">載入選物中...</p>
         ) : displayedProducts.length === 0 ? (
-          <div className="bg-slate-900/40 border border-dashed border-slate-800 rounded-3xl p-16 text-center text-slate-400 text-sm md:text-base">
+          <div className="bg-white/70 border border-dashed border-[#DFD5C9] rounded-3xl p-16 text-center text-[#8C7D70] text-sm md:text-base">
             📦 目前這個分類底下還沒有上架商品喔！
           </div>
         ) : (
@@ -1115,17 +1165,17 @@ function StoreContent() {
               const images = getProductImages(product)
 
               return (
-                <div key={product.id} className="bg-slate-900 border border-slate-800/80 rounded-2xl p-5 flex flex-col justify-between hover:border-slate-700 transition space-y-4 shadow-lg relative overflow-hidden">
-                  <div className="absolute top-3 right-3 z-10">
+                <div key={product.id} className="bg-white border border-[#EAE3D9] rounded-3xl p-5 flex flex-col justify-between hover:border-[#D5C7B8] hover:shadow-[0_12px_28px_rgba(62,54,46,0.07)] transition duration-300 space-y-4 shadow-[0_4px_16px_rgba(62,54,46,0.03)] relative overflow-hidden">
+                  <div className="absolute top-3.5 right-3.5 z-10">
                     {isLive ? (
-                      <span className="flex items-center gap-1 bg-rose-500/20 border border-rose-500/50 text-rose-400 text-xs font-bold px-2.5 py-1 rounded-full backdrop-blur-md">
-                        <span className="w-2 h-2 rounded-full bg-rose-500 animate-ping" />
+                      <span className="flex items-center gap-1.5 bg-[#FDF2EE]/95 border border-[#F1C5B8] text-[#C86D51] text-xs font-bold px-3 py-1 rounded-full backdrop-blur-md shadow-2xs">
+                        <span className="w-2 h-2 rounded-full bg-[#C86D51] animate-ping" />
                         限時下單
                       </span>
                     ) : product.batch_id ? (
-                      <span className="bg-slate-800 text-slate-200 text-xs font-bold px-3 py-1 rounded-full border border-slate-700 shadow-sm">{getBatchBadgeWithFlag(product.batch_id)}</span>
+                      <span className="bg-[#FAF8F5]/95 text-[#5C4938] text-xs font-bold px-3 py-1 rounded-full border border-[#E2D8CC] backdrop-blur-md shadow-2xs">{getBatchBadgeWithFlag(product.batch_id)}</span>
                     ) : (
-                      <span className="bg-emerald-500/20 text-emerald-400 text-xs font-bold px-3 py-1 rounded-full border border-emerald-500/30">
+                      <span className="bg-[#EBF2EE]/95 text-[#5A7D6C] text-xs font-bold px-3 py-1 rounded-full border border-[#C5D8CE] backdrop-blur-md shadow-2xs">
                         {getProductSubCategory(product) === 'ambient' ? '常溫好物' : getProductSubCategory(product) === 'refrigerated' ? '冷藏好物' : '冷凍好物'}
                       </span>
                     )}
@@ -1133,26 +1183,26 @@ function StoreContent() {
 
                   <div className="cursor-pointer group" onClick={() => { setActiveDetailProduct(product); setCurrentImageIndex(0); }}>
                     {images.length > 0 ? (
-                      <div className="relative overflow-hidden rounded-xl mb-3.5 bg-slate-800">
-                        <img src={images[0]} alt={product.name} className="w-full h-52 object-cover group-hover:scale-105 transition duration-300" />
-                        {images.length > 1 && <span className="absolute bottom-2 left-2 bg-black/60 text-white text-[10px] px-2 py-0.5 rounded-md backdrop-blur-sm flex items-center gap-1"><ImageIcon className="w-3 h-3" /> {images.length} 張照片</span>}
-                        <div className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 transition flex items-center justify-center text-white text-xs font-bold gap-1">
-                          <Info className="w-4 h-4 text-emerald-400" /> 點擊查看商品說明
+                      <div className="relative overflow-hidden rounded-2xl mb-3.5 bg-[#F5EFE8]">
+                        <img src={images[0]} alt={product.name} className="w-full h-52 object-cover group-hover:scale-105 transition duration-500" />
+                        {images.length > 1 && <span className="absolute bottom-2.5 left-2.5 bg-[#3E362E]/75 text-white text-[10px] px-2.5 py-0.5 rounded-full backdrop-blur-sm flex items-center gap-1"><ImageIcon className="w-3 h-3" /> {images.length} 張照片</span>}
+                        <div className="absolute inset-0 bg-[#3E362E]/25 opacity-0 group-hover:opacity-100 transition flex items-center justify-center text-white text-xs font-bold gap-1.5">
+                          <Info className="w-4 h-4 text-[#FAF8F5]" /> 點擊查看商品說明
                         </div>
                       </div>
                     ) : (
-                      <div className="w-full h-40 bg-slate-800/60 rounded-xl mb-3.5 flex items-center justify-center text-slate-400 text-sm font-medium">
-                        🐟 一條魚嚴選
+                      <div className="w-full h-44 bg-[#F5EFE8] rounded-2xl mb-3.5 flex items-center justify-center text-[#9E8E7E] text-sm font-medium">
+                        🐟 一条魚嚴選
                       </div>
                     )}
-                    <h3 className="font-bold text-slate-100 text-lg pr-16 leading-snug group-hover:text-emerald-400 transition">{product.name}</h3>
-                    {product.description && <p className="text-xs text-slate-400 mt-1.5 line-clamp-2 leading-relaxed">{product.description}</p>}
+                    <h3 className="font-bold text-[#3E362E] text-lg pr-16 leading-snug group-hover:text-[#8C6239] transition">{product.name}</h3>
+                    {product.description && <p className="text-xs text-[#8C7D70] mt-1.5 line-clamp-2 leading-relaxed">{product.description}</p>}
                   </div>
 
                   <div>
                     {variants.length > 0 && (
-                      <div className="mt-3.5">
-                        <span className="text-xs text-slate-300 block mb-2 font-medium">選擇規格：</span>
+                      <div className="mt-3">
+                        <span className="text-xs text-[#7A6B5D] block mb-2 font-medium">選擇規格：</span>
                         <div className="flex flex-wrap gap-2">
                           {variants.map((v) => {
                             const isSelected = currentSelected === v
@@ -1163,8 +1213,8 @@ function StoreContent() {
                                 onClick={() => setSelectedVariants((prev) => ({ ...prev, [product.id]: v }))}
                                 className={`px-3 py-1.5 rounded-xl text-xs md:text-sm font-medium border transition cursor-pointer ${
                                   isSelected
-                                    ? 'bg-emerald-500/10 border-emerald-500 text-emerald-400 font-bold'
-                                    : 'bg-slate-950/80 border-slate-800 text-slate-300 hover:text-white'
+                                    ? 'bg-[#F5EFE8] border-[#8C6239] text-[#8C6239] font-bold'
+                                    : 'bg-[#FAF8F5] border-[#EAE3D9] text-[#7A6B5D] hover:text-[#3E362E] hover:border-[#D5C7B8]'
                                 }`}
                               >
                                 {isSelected ? '✓ ' : ''}{v}
@@ -1176,15 +1226,15 @@ function StoreContent() {
                     )}
                   </div>
 
-                  <div className="pt-3.5 border-t border-slate-800/80 flex items-center justify-between">
+                  <div className="pt-3.5 border-t border-[#F0EAE1] flex items-center justify-between">
                     <div>
-                      <div className="text-xs text-slate-400 font-medium">售價</div>
-                      <div className="text-emerald-400 font-black text-xl font-mono">NT$ {product.price?.toLocaleString()}</div>
+                      <div className="text-xs text-[#9E8E7E] font-medium">售價</div>
+                      <div className="text-[#5A7D6C] font-black text-xl font-mono">NT$ {product.price?.toLocaleString()}</div>
                     </div>
                     <button
                       type="button"
                       onClick={() => addToCart(product)}
-                      className="px-5 py-2.5 rounded-xl text-xs md:text-sm font-bold text-white shadow-md transition-all cursor-pointer bg-emerald-600 hover:bg-emerald-500 shadow-emerald-900/30"
+                      className="px-5 py-2.5 rounded-xl text-xs md:text-sm font-bold text-white shadow-xs transition-all cursor-pointer bg-[#8C6239] hover:bg-[#734F2C]"
                     >
                       + 加入購物車
                     </button>
@@ -1196,36 +1246,37 @@ function StoreContent() {
         )}
       </div>
 
+      {/* 商品細節說明彈窗 */}
       {activeDetailProduct && (
-        <div className="fixed inset-0 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 z-50">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-lg w-full p-6 space-y-5 shadow-2xl max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <h3 className="text-lg font-bold text-white flex items-center gap-2"><Info className="w-5 h-5 text-emerald-400" /> 商品詳細說明</h3>
-              <button onClick={() => setActiveDetailProduct(null)} className="text-slate-400 hover:text-slate-200 cursor-pointer p-1"><X className="w-5 h-5" /></button>
+        <div className="fixed inset-0 bg-[#3E362E]/50 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+          <div className="bg-white border border-[#EAE3D9] rounded-3xl max-w-lg w-full p-6 space-y-5 shadow-2xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-[#F0EAE1] pb-3">
+              <h3 className="text-lg font-bold text-[#3E362E] flex items-center gap-2"><Info className="w-5 h-5 text-[#8C6239]" /> 商品詳細說明</h3>
+              <button onClick={() => setActiveDetailProduct(null)} className="text-[#8C7D70] hover:text-[#3E362E] cursor-pointer p-1"><X className="w-5 h-5" /></button>
             </div>
             {(() => {
               const images = getProductImages(activeDetailProduct)
-              if (images.length === 0) return <div className="w-full h-48 bg-slate-950 rounded-2xl flex items-center justify-center text-slate-500 text-sm">此商品無圖片</div>
+              if (images.length === 0) return <div className="w-full h-48 bg-[#FAF8F5] rounded-2xl flex items-center justify-center text-[#9E8E7E] text-sm">此商品無圖片</div>
               const currentImg = images[currentImageIndex] || images[0]
               return (
                 <div className="space-y-3">
-                  <div className="relative group cursor-pointer overflow-hidden rounded-2xl bg-slate-950 border border-slate-800">
+                  <div className="relative group cursor-pointer overflow-hidden rounded-2xl bg-[#FAF8F5] border border-[#EAE3D9]">
                     <img src={currentImg} alt={activeDetailProduct.name} className="w-full h-72 object-cover" onClick={() => setZoomImageSrc(currentImg)} />
                     {images.length > 1 && (
                       <>
-                        <button type="button" onClick={(e) => { e.stopPropagation(); setCurrentImageIndex((prev) => (prev === 0 ? images.length - 1 : prev - 1)); }} className="absolute left-2 top-1/2 -translate-y-1/2 bg-black/60 hover:bg-black/80 text-white p-2 rounded-full backdrop-blur-md transition cursor-pointer"><ChevronLeft className="w-5 h-5" /></button>
-                        <button type="button" onClick={(e) => { e.stopPropagation(); setCurrentImageIndex((prev) => (prev === images.length - 1 ? 0 : prev + 1)); }} className="absolute right-2 top-1/2 -translate-y-1/2 bg-black/60 hover:bg-black/80 text-white p-2 rounded-full backdrop-blur-md transition cursor-pointer"><ChevronRight className="w-5 h-5" /></button>
-                        <span className="absolute top-3 left-3 bg-black/60 text-white text-xs px-2.5 py-1 rounded-full backdrop-blur-md font-mono">{currentImageIndex + 1} / {images.length}</span>
+                        <button type="button" onClick={(e) => { e.stopPropagation(); setCurrentImageIndex((prev) => (prev === 0 ? images.length - 1 : prev - 1)); }} className="absolute left-2 top-1/2 -translate-y-1/2 bg-white/85 hover:bg-white text-[#3E362E] p-2 rounded-full shadow-md transition cursor-pointer"><ChevronLeft className="w-5 h-5" /></button>
+                        <button type="button" onClick={(e) => { e.stopPropagation(); setCurrentImageIndex((prev) => (prev === images.length - 1 ? 0 : prev + 1)); }} className="absolute right-2 top-1/2 -translate-y-1/2 bg-white/85 hover:bg-white text-[#3E362E] p-2 rounded-full shadow-md transition cursor-pointer"><ChevronRight className="w-5 h-5" /></button>
+                        <span className="absolute top-3 left-3 bg-[#3E362E]/75 text-white text-xs px-2.5 py-1 rounded-full backdrop-blur-md font-mono">{currentImageIndex + 1} / {images.length}</span>
                       </>
                     )}
-                    <div className="absolute bottom-3 right-3 bg-black/70 text-white text-xs px-3 py-1.5 rounded-xl backdrop-blur-md flex items-center gap-1.5 pointer-events-none">
-                      <ZoomIn className="w-4 h-4 text-emerald-400" /> 點擊圖片放大檢視細節
+                    <div className="absolute bottom-3 right-3 bg-[#3E362E]/75 text-white text-xs px-3 py-1.5 rounded-xl backdrop-blur-md flex items-center gap-1.5 pointer-events-none">
+                      <ZoomIn className="w-4 h-4 text-[#F3ECE4]" /> 點擊圖片放大檢視細節
                     </div>
                   </div>
                   {images.length > 1 && (
                     <div className="flex gap-2 overflow-x-auto pb-1">
                       {images.map((img, idx) => (
-                        <button key={idx} type="button" onClick={() => setCurrentImageIndex(idx)} className={`relative w-16 h-16 rounded-xl overflow-hidden border-2 flex-shrink-0 cursor-pointer transition ${currentImageIndex === idx ? 'border-emerald-500 scale-105' : 'border-slate-800 opacity-60 hover:opacity-100'}`}>
+                        <button key={idx} type="button" onClick={() => setCurrentImageIndex(idx)} className={`relative w-16 h-16 rounded-xl overflow-hidden border-2 flex-shrink-0 cursor-pointer transition ${currentImageIndex === idx ? 'border-[#8C6239] scale-105' : 'border-[#EAE3D9] opacity-65 hover:opacity-100'}`}>
                           <img src={img} alt={`縮圖 ${idx}`} className="w-full h-full object-cover" />
                         </button>
                       ))}
@@ -1235,16 +1286,16 @@ function StoreContent() {
               )
             })()}
             <div className="space-y-3">
-              <h2 className="text-xl font-bold text-slate-100">{activeDetailProduct.name}</h2>
-              <div className="text-emerald-400 font-mono font-black text-2xl">NT$ {activeDetailProduct.price?.toLocaleString()}</div>
+              <h2 className="text-xl font-bold text-[#3E362E]">{activeDetailProduct.name}</h2>
+              <div className="text-[#5A7D6C] font-mono font-black text-2xl">NT$ {activeDetailProduct.price?.toLocaleString()}</div>
               {extractVariants(activeDetailProduct).length > 0 && (
                 <div className="space-y-1.5 pt-2">
-                  <span className="text-xs text-slate-400 block font-medium">選擇規格：</span>
+                  <span className="text-xs text-[#7A6B5D] block font-medium">選擇規格：</span>
                   <div className="flex flex-wrap gap-2">
                     {extractVariants(activeDetailProduct).map((v) => {
                       const isSelected = (selectedVariants[activeDetailProduct.id] || extractVariants(activeDetailProduct)[0]) === v
                       return (
-                        <button key={v} type="button" onClick={() => setSelectedVariants((prev) => ({ ...prev, [activeDetailProduct.id]: v }))} className={`px-3.5 py-2 rounded-xl text-xs md:text-sm font-medium border transition cursor-pointer ${isSelected ? 'bg-emerald-500/10 border-emerald-500 text-emerald-400 font-bold' : 'bg-slate-950 border-slate-800 text-slate-300 hover:text-white'}`}>
+                        <button key={v} type="button" onClick={() => setSelectedVariants((prev) => ({ ...prev, [activeDetailProduct.id]: v }))} className={`px-3.5 py-2 rounded-xl text-xs md:text-sm font-medium border transition cursor-pointer ${isSelected ? 'bg-[#F5EFE8] border-[#8C6239] text-[#8C6239] font-bold' : 'bg-[#FAF8F5] border-[#EAE3D9] text-[#7A6B5D] hover:text-[#3E362E]'}`}>
                           {isSelected ? '✓ ' : ''}{v}
                         </button>
                       )
@@ -1252,13 +1303,13 @@ function StoreContent() {
                   </div>
                 </div>
               )}
-              <div className="bg-slate-950 p-4 rounded-2xl border border-slate-800 space-y-2">
-                <p className="text-xs font-bold text-slate-400 flex items-center gap-1"><FileText className="w-3.5 h-3.5 text-emerald-400" /> 產品介紹與規格說明</p>
-                <p className="text-sm text-slate-200 whitespace-pre-wrap leading-relaxed">{activeDetailProduct.description || '賣家尚未填寫此商品的詳細說明。'}</p>
+              <div className="bg-[#FAF8F5] p-4 rounded-2xl border border-[#EAE3D9] space-y-2">
+                <p className="text-xs font-bold text-[#7A6B5D] flex items-center gap-1"><FileText className="w-3.5 h-3.5 text-[#8C6239]" /> 產品介紹與規格說明</p>
+                <p className="text-sm text-[#3E362E] whitespace-pre-wrap leading-relaxed">{activeDetailProduct.description || '賣家尚未填寫此商品的詳細說明。'}</p>
               </div>
             </div>
             <div className="pt-2">
-              <button type="button" onClick={() => addToCart(activeDetailProduct)} className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-2xl text-sm transition shadow-lg shadow-emerald-950/40 cursor-pointer flex items-center justify-center gap-2">
+              <button type="button" onClick={() => addToCart(activeDetailProduct)} className="w-full py-3.5 bg-[#8C6239] hover:bg-[#734F2C] text-white font-bold rounded-2xl text-sm transition shadow-sm cursor-pointer flex items-center justify-center gap-2">
                 <ShoppingCart className="w-4 h-4" /> + 加入購物車
               </button>
             </div>
@@ -1267,27 +1318,27 @@ function StoreContent() {
       )}
 
       {zoomImageSrc && (
-        <div className="fixed inset-0 bg-black/95 flex items-center justify-center p-4 z-[60]" onClick={() => setZoomImageSrc(null)}>
-          <button onClick={() => setZoomImageSrc(null)} className="absolute top-5 right-5 text-white bg-slate-800/80 hover:bg-slate-700 p-2.5 rounded-full cursor-pointer z-10"><X className="w-6 h-6" /></button>
-          <img src={zoomImageSrc} alt="放大細節圖" className="max-w-full max-h-[90vh] object-contain rounded-xl shadow-2xl" />
+        <div className="fixed inset-0 bg-[#3E362E]/90 flex items-center justify-center p-4 z-[60]" onClick={() => setZoomImageSrc(null)}>
+          <button onClick={() => setZoomImageSrc(null)} className="absolute top-5 right-5 text-[#3E362E] bg-white hover:bg-[#FAF8F5] p-2.5 rounded-full shadow-lg cursor-pointer z-10"><X className="w-6 h-6" /></button>
+          <img src={zoomImageSrc} alt="放大細節圖" className="max-w-full max-h-[90vh] object-contain rounded-2xl shadow-2xl" />
         </div>
       )}
 
       {showLoginPrompt && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-sm w-full p-6 text-center space-y-5 shadow-2xl">
-            <div className="w-16 h-16 bg-[#06C755]/10 border border-[#06C755]/20 rounded-2xl flex items-center justify-center mx-auto text-[#06C755]">
+        <div className="fixed inset-0 bg-[#3E362E]/50 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+          <div className="bg-white border border-[#EAE3D9] rounded-3xl max-w-sm w-full p-6 text-center space-y-5 shadow-2xl">
+            <div className="w-16 h-16 bg-[#06C755]/10 border border-[#06C755]/25 rounded-2xl flex items-center justify-center mx-auto text-[#06C755]">
               <MessageSquare className="w-8 h-8 fill-[#06C755]" />
             </div>
             <div className="space-y-1.5">
-              <h3 className="text-lg font-bold text-slate-100">需綁定 LINE 帳號</h3>
-              <p className="text-xs md:text-sm text-slate-300 leading-relaxed">本系統採 LINE 實名搶單，採購成功後將透過 LINE 官方即時通知您確認明細與結帳！</p>
+              <h3 className="text-lg font-bold text-[#3E362E]">需綁定 LINE 帳號</h3>
+              <p className="text-xs md:text-sm text-[#7A6B5D] leading-relaxed">本系統採 LINE 實名搶單，採購成功後將透過 LINE 官方即時通知您確認明細與結帳！</p>
             </div>
             <div className="space-y-3 pt-2">
-              <button type="button" onClick={handleLineLogin} className="w-full py-3.5 bg-[#06C755] hover:bg-[#05b34c] text-white font-bold rounded-2xl text-sm flex items-center justify-center gap-2 transition shadow-xl shadow-emerald-950/40 cursor-pointer">
+              <button type="button" onClick={handleLineLogin} className="w-full py-3.5 bg-[#06C755] hover:bg-[#05b34c] text-white font-bold rounded-2xl text-sm flex items-center justify-center gap-2 transition shadow-sm cursor-pointer">
                 <MessageSquare className="w-4 h-4 fill-white" /> 使用 LINE 帳號一鍵授權登入
               </button>
-              <button type="button" onClick={() => setShowLoginPrompt(false)} className="w-full py-2.5 text-slate-400 hover:text-slate-200 text-xs md:text-sm transition cursor-pointer">先逛逛其他商品</button>
+              <button type="button" onClick={() => setShowLoginPrompt(false)} className="w-full py-2.5 text-[#8C7D70] hover:text-[#3E362E] text-xs md:text-sm transition cursor-pointer">先逛逛其他商品</button>
             </div>
           </div>
         </div>
@@ -1295,76 +1346,76 @@ function StoreContent() {
 
       {/* 會員中心 Modal */}
       {memberModalOpen && lineUser && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-lg w-full p-6 space-y-5 shadow-2xl max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 bg-[#3E362E]/50 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+          <div className="bg-white border border-[#EAE3D9] rounded-3xl max-w-lg w-full p-6 space-y-5 shadow-2xl max-h-[90vh] overflow-y-auto">
              
-            <div className="flex items-center justify-between border-b border-slate-800 pb-4">
+            <div className="flex items-center justify-between border-b border-[#F0EAE1] pb-4">
               <div className="flex items-center gap-3.5">
                 {lineUser.pictureUrl ? (
-                  <img src={lineUser.pictureUrl} alt={lineUser.displayName} className="w-11 h-11 rounded-full border border-emerald-500/30 object-cover" />
+                  <img src={lineUser.pictureUrl} alt={lineUser.displayName} className="w-11 h-11 rounded-full border border-[#D5C7B8] object-cover" />
                 ) : (
-                  <div className="w-11 h-11 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center font-bold text-base">{lineUser.displayName[0]}</div>
+                  <div className="w-11 h-11 rounded-full bg-[#F3ECE4] text-[#8C6239] flex items-center justify-center font-bold text-base">{lineUser.displayName[0]}</div>
                 )}
                 <div>
-                  <h2 className="text-base md:text-lg font-bold text-slate-100">{lineUser.displayName}</h2>
-                  <p className="text-xs text-emerald-400 flex items-center gap-1 mt-0.5"><ShieldCheck className="w-4 h-4" /> LINE 認證會員・會員中心</p>
+                  <h2 className="text-base md:text-lg font-bold text-[#3E362E]">{lineUser.displayName}</h2>
+                  <p className="text-xs text-[#5A7D6C] font-medium flex items-center gap-1 mt-0.5"><ShieldCheck className="w-4 h-4" /> LINE 認證會員・會員中心</p>
                 </div>
               </div>
-              <button onClick={() => setMemberModalOpen(false)} className="text-slate-400 hover:text-slate-200 p-1 cursor-pointer"><X className="w-5 h-5" /></button>
+              <button onClick={() => setMemberModalOpen(false)} className="text-[#8C7D70] hover:text-[#3E362E] p-1 cursor-pointer"><X className="w-5 h-5" /></button>
             </div>
 
-            <div className="grid grid-cols-3 gap-1.5 bg-slate-950 p-1.5 rounded-2xl border border-slate-800 text-xs font-bold">
-              <button onClick={() => setMemberTab('profile')} className={`py-2 rounded-xl transition cursor-pointer flex items-center justify-center gap-1 ${memberTab === 'profile' ? 'bg-emerald-500 text-slate-950 shadow-md' : 'text-slate-400 hover:text-slate-200'}`}>
+            <div className="grid grid-cols-3 gap-1.5 bg-[#FAF8F5] p-1.5 rounded-2xl border border-[#EAE3D9] text-xs font-bold">
+              <button onClick={() => setMemberTab('profile')} className={`py-2 rounded-xl transition cursor-pointer flex items-center justify-center gap-1 ${memberTab === 'profile' ? 'bg-[#8C6239] text-white shadow-xs' : 'text-[#7A6B5D] hover:text-[#3E362E]'}`}>
                 <MapPin className="w-3.5 h-3.5" /> 常用寄件
               </button>
-              <button onClick={() => setMemberTab('coupons')} className={`py-2 rounded-xl transition cursor-pointer flex items-center justify-center gap-1 ${memberTab === 'coupons' ? 'bg-emerald-500 text-slate-950 shadow-md' : 'text-slate-400 hover:text-slate-200'}`}>
+              <button onClick={() => setMemberTab('coupons')} className={`py-2 rounded-xl transition cursor-pointer flex items-center justify-center gap-1 ${memberTab === 'coupons' ? 'bg-[#8C6239] text-white shadow-xs' : 'text-[#7A6B5D] hover:text-[#3E362E]'}`}>
                 <Ticket className="w-3.5 h-3.5" /> 優惠券錢包
               </button>
-              <button onClick={() => setMemberTab('contact')} className={`py-2 rounded-xl transition cursor-pointer flex items-center justify-center gap-1 ${memberTab === 'contact' ? 'bg-emerald-500 text-slate-950 shadow-md' : 'text-slate-400 hover:text-slate-200'}`}>
+              <button onClick={() => setMemberTab('contact')} className={`py-2 rounded-xl transition cursor-pointer flex items-center justify-center gap-1 ${memberTab === 'contact' ? 'bg-[#8C6239] text-white shadow-xs' : 'text-[#7A6B5D] hover:text-[#3E362E]'}`}>
                 <MessageSquare className="w-3.5 h-3.5" /> 客服
               </button>
             </div>
 
             {memberTab === 'profile' ? (
               <form onSubmit={handleSaveProfile} className="space-y-4 text-xs">
-                <div className="bg-slate-950 p-3.5 rounded-2xl border border-slate-800 text-slate-300 space-y-1">
-                  <p className="font-bold text-emerald-400 flex items-center gap-1"><MapPin className="w-3.5 h-3.5" /> 常用 7-11 寄件資料設定</p>
-                  <p className="text-[11px] text-slate-400">在此預先設定您的真實姓名、電話與常備 7-11 門市，下次結帳將自動帶入！</p>
+                <div className="bg-[#FAF8F5] p-3.5 rounded-2xl border border-[#EAE3D9] text-[#5C4938] space-y-1">
+                  <p className="font-bold text-[#8C6239] flex items-center gap-1"><MapPin className="w-3.5 h-3.5" /> 常用 7-11 寄件資料設定</p>
+                  <p className="text-[11px] text-[#8C7D70]">在此預先設定您的真實姓名、電話與常備 7-11 門市，下次結帳將自動帶入！</p>
                 </div>
-                {profileSavedMsg && <div className="bg-emerald-950/50 border border-emerald-500/40 text-emerald-400 p-3 rounded-xl font-bold">{profileSavedMsg}</div>}
+                {profileSavedMsg && <div className="bg-[#EBF2EE] border border-[#C5D8CE] text-[#5A7D6C] p-3 rounded-xl font-bold">{profileSavedMsg}</div>}
                 <div className="space-y-3">
                   <div>
-                    <label className="text-slate-300 block mb-1">真實姓名 (領件核對證件) <span className="text-rose-500">*必填</span></label>
-                    <input type="text" required placeholder="例：林小魚" value={savedName} onChange={(e) => setSavedName(e.target.value)} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-slate-100 focus:outline-none focus:border-emerald-400" />
+                    <label className="text-[#5C4938] font-medium block mb-1">真實姓名 (領件核對證件) <span className="text-[#C86D51]">*必填</span></label>
+                    <input type="text" required placeholder="例：林小魚" value={savedName} onChange={(e) => setSavedName(e.target.value)} className="w-full bg-[#FAF8F5] border border-[#DFD5C9] rounded-xl px-3.5 py-2.5 text-[#3E362E] focus:outline-none focus:border-[#8C6239]" />
                   </div>
                   <div>
-                    <label className="text-slate-300 block mb-1">手機號碼 (10碼，09開頭) <span className="text-rose-500">*必填</span></label>
-                    <input type="tel" required maxLength={10} placeholder="例：0912345678" value={savedPhone} onChange={(e) => setSavedPhone(e.target.value)} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-slate-100 font-mono focus:outline-none focus:border-emerald-400" />
+                    <label className="text-[#5C4938] font-medium block mb-1">手機號碼 (10碼，09開頭) <span className="text-[#C86D51]">*必填</span></label>
+                    <input type="tel" required maxLength={10} placeholder="例：0912345678" value={savedPhone} onChange={(e) => setSavedPhone(e.target.value)} className="w-full bg-[#FAF8F5] border border-[#DFD5C9] rounded-xl px-3.5 py-2.5 text-[#3E362E] font-mono focus:outline-none focus:border-[#8C6239]" />
                   </div>
                   <div>
                     <div className="flex justify-between items-center mb-1">
-                      <label className="text-slate-300">常備 7-11 門市 <span className="text-rose-500">*必填</span></label>
-                      <button type="button" onClick={open711Map} className="text-amber-400 hover:underline flex items-center gap-1 font-medium cursor-pointer">🗺️ 地圖選門市 <ExternalLink className="w-3 h-3" /></button>
+                      <label className="text-[#5C4938] font-medium">常備 7-11 門市 <span className="text-[#C86D51]">*必填</span></label>
+                      <button type="button" onClick={open711Map} className="text-[#8C6239] hover:underline flex items-center gap-1 font-bold cursor-pointer">🗺️ 地圖選門市 <ExternalLink className="w-3 h-3" /></button>
                     </div>
-                    <input type="text" required readOnly onClick={open711Map} placeholder="點擊上方按鈕選擇 7-11 門市" value={savedStore} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-emerald-300 font-medium cursor-pointer" />
+                    <input type="text" required readOnly onClick={open711Map} placeholder="點擊上方按鈕選擇 7-11 門市" value={savedStore} className="w-full bg-[#F5EFE8] border border-[#DFD5C9] rounded-xl px-3.5 py-2.5 text-[#5C4938] font-bold cursor-pointer" />
                   </div>
                 </div>
-                <button type="submit" className="w-full py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer shadow-md">
+                <button type="submit" className="w-full py-3 bg-[#8C6239] hover:bg-[#734F2C] text-white font-bold rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer shadow-xs">
                   <Save className="w-4 h-4" /> 儲存常用寄件資料
                 </button>
               </form>
             ) : memberTab === 'coupons' ? (
               <div className="space-y-4">
-                <div className="grid grid-cols-2 gap-2 bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs">
+                <div className="grid grid-cols-2 gap-2 bg-[#FAF8F5] p-1 rounded-xl border border-[#EAE3D9] text-xs">
                   <button
                     onClick={() => setCouponSubTab('claim')}
-                    className={`py-2 rounded-lg font-bold transition cursor-pointer ${couponSubTab === 'claim' ? 'bg-emerald-500 text-slate-950 shadow' : 'text-slate-400 hover:text-white'}`}
+                    className={`py-2 rounded-lg font-bold transition cursor-pointer ${couponSubTab === 'claim' ? 'bg-[#8C6239] text-white shadow-xs' : 'text-[#7A6B5D] hover:text-[#3E362E]'}`}
                   >
                     🎁 領取優惠券 ({availableCoupons.filter(c => !myClaimedCoupons.some(mc => mc.id === c.id) && !allUserClaimedIds.includes(c.id)).length})
                   </button>
                   <button
                     onClick={() => setCouponSubTab('wallet')}
-                    className={`py-2 rounded-lg font-bold transition cursor-pointer ${couponSubTab === 'wallet' ? 'bg-emerald-500 text-slate-950 shadow' : 'text-slate-400 hover:text-white'}`}
+                    className={`py-2 rounded-lg font-bold transition cursor-pointer ${couponSubTab === 'wallet' ? 'bg-[#8C6239] text-white shadow-xs' : 'text-[#7A6B5D] hover:text-[#3E362E]'}`}
                   >
                     🎟️ 我的優惠券錢包 ({myClaimedCoupons.length})
                   </button>
@@ -1373,21 +1424,21 @@ function StoreContent() {
                 {couponSubTab === 'claim' ? (
                   <div className="space-y-2.5 max-h-[45vh] overflow-y-auto pr-1">
                     {availableCoupons.filter(c => !myClaimedCoupons.some(mc => mc.id === c.id) && !allUserClaimedIds.includes(c.id)).length === 0 ? (
-                      <div className="text-center py-10 text-xs text-slate-500">目前沒有可領取的優惠券（或您已全數領取並使用過）</div>
+                      <div className="text-center py-10 text-xs text-[#9E8E7E]">目前沒有可領取的優惠券（或您已全數領取並使用過）</div>
                     ) : (
                       availableCoupons
                         .filter(c => !myClaimedCoupons.some(mc => mc.id === c.id) && !allUserClaimedIds.includes(c.id))
                         .map((c) => (
-                          <div key={c.id} className="bg-slate-950 border border-slate-800 rounded-2xl p-3.5 flex items-center justify-between text-xs">
+                          <div key={c.id} className="bg-[#FAF8F5] border border-[#EAE3D9] rounded-2xl p-3.5 flex items-center justify-between text-xs">
                             <div className="space-y-1">
-                              <span className="font-mono font-bold text-emerald-400 bg-emerald-950/40 px-2.5 py-1 rounded-lg border border-emerald-500/30">{c.code}</span>
-                              <div className="text-white font-bold mt-1">折抵 NT$ {c.discount_amount}</div>
-                              <div className="text-[11px] text-slate-500">滿 NT$ {c.min_spend} 可使用</div>
+                              <span className="font-mono font-bold text-[#8C6239] bg-white px-2.5 py-1 rounded-lg border border-[#DFD2C3]">{c.code}</span>
+                              <div className="text-[#3E362E] font-bold mt-1">折抵 NT$ {c.discount_amount}</div>
+                              <div className="text-[11px] text-[#8C7D70]">滿 NT$ {c.min_spend} 可使用</div>
                             </div>
                             <button
                               type="button"
                               onClick={() => handleClaimCoupon(c)}
-                              className="px-4 py-2 rounded-xl font-bold transition text-xs cursor-pointer bg-emerald-600 hover:bg-emerald-500 text-white shadow-md"
+                              className="px-4 py-2 rounded-xl font-bold transition text-xs cursor-pointer bg-[#8C6239] hover:bg-[#734F2C] text-white shadow-2xs"
                             >
                               立即領取
                             </button>
@@ -1398,16 +1449,16 @@ function StoreContent() {
                 ) : (
                   <div className="space-y-2.5 max-h-[45vh] overflow-y-auto pr-1">
                     {myClaimedCoupons.length === 0 ? (
-                      <div className="text-center py-10 text-xs text-slate-500">您的錢包目前沒有優惠券，快去左側領取吧！</div>
+                      <div className="text-center py-10 text-xs text-[#9E8E7E]">您的錢包目前沒有優惠券，快去左側領取吧！</div>
                     ) : (
                       myClaimedCoupons.map((mc) => (
-                        <div key={mc.id} className="bg-slate-950 border border-emerald-500/30 rounded-2xl p-3.5 flex items-center justify-between text-xs">
+                        <div key={mc.id} className="bg-[#FAF8F5] border border-[#C5D8CE] rounded-2xl p-3.5 flex items-center justify-between text-xs">
                           <div className="space-y-1">
-                            <span className="font-mono font-bold text-emerald-400 bg-emerald-950/40 px-2.5 py-1 rounded-lg border border-emerald-500/30">{mc.code}</span>
-                            <div className="text-white font-bold mt-1">折抵 NT$ {mc.discount_amount}</div>
-                            <div className="text-[11px] text-slate-500">滿 NT$ {mc.min_spend} 可使用</div>
+                            <span className="font-mono font-bold text-[#5A7D6C] bg-white px-2.5 py-1 rounded-lg border border-[#C5D8CE]">{mc.code}</span>
+                            <div className="text-[#3E362E] font-bold mt-1">折抵 NT$ {mc.discount_amount}</div>
+                            <div className="text-[11px] text-[#8C7D70]">滿 NT$ {mc.min_spend} 可使用</div>
                           </div>
-                          <span className="px-3 py-1.5 bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 rounded-xl font-bold text-[11px]">
+                          <span className="px-3 py-1.5 bg-[#EBF2EE] text-[#5A7D6C] border border-[#C5D8CE] rounded-xl font-bold text-[11px]">
                             ✓ 可使用
                           </span>
                         </div>
@@ -1418,14 +1469,14 @@ function StoreContent() {
               </div>
             ) : (
               <div className="space-y-4 text-center py-4">
-                <div className="w-16 h-16 bg-[#06C755]/10 border border-[#06C755]/30 rounded-full flex items-center justify-center mx-auto text-[#06C755]">
+                <div className="w-16 h-16 bg-[#06C755]/10 border border-[#06C755]/25 rounded-full flex items-center justify-center mx-auto text-[#06C755]">
                   <MessageSquare className="w-8 h-8 fill-[#06C755]" />
                 </div>
                 <div className="space-y-1.5">
-                  <h3 className="text-base font-bold text-white">需要協助或修改訂單嗎？</h3>
-                  <p className="text-xs text-slate-400 leading-relaxed max-w-xs mx-auto">若您有任何商品問題、需要更改 7-11 門市或查詢匯款進度，歡迎隨時透過 LINE 官方客服與我們聯繫！</p>
+                  <h3 className="text-base font-bold text-[#3E362E]">需要協助或修改訂單嗎？</h3>
+                  <p className="text-xs text-[#7A6B5D] leading-relaxed max-w-xs mx-auto">若您有任何商品問題、需要更改 7-11 門市或查詢匯款進度，歡迎隨時透過 LINE 官方客服與我們聯繫！</p>
                 </div>
-                <a href="https://line.me/R/ti/p/@146vimco" target="_blank" rel="noopener noreferrer" className="inline-flex items-center justify-center gap-2 w-full py-3.5 bg-[#06C755] hover:bg-[#05b34c] text-white font-bold rounded-2xl text-sm transition shadow-lg shadow-emerald-950/40 cursor-pointer">
+                <a href="https://line.me/R/ti/p/@146vimco" target="_blank" rel="noopener noreferrer" className="inline-flex items-center justify-center gap-2 w-full py-3.5 bg-[#06C755] hover:bg-[#05b34c] text-white font-bold rounded-2xl text-sm transition shadow-sm cursor-pointer">
                   <MessageSquare className="w-4 h-4 fill-white" /> 點擊加入 LINE 官方客服
                 </a>
               </div>
@@ -1437,27 +1488,27 @@ function StoreContent() {
 
       {/* 我的訂單 Modal */}
       {ordersModalOpen && lineUser && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-lg w-full p-6 space-y-5 shadow-2xl max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 bg-[#3E362E]/50 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+          <div className="bg-white border border-[#EAE3D9] rounded-3xl max-w-lg w-full p-6 space-y-5 shadow-2xl max-h-[90vh] overflow-y-auto">
              
-            <div className="flex items-center justify-between border-b border-slate-800 pb-4">
+            <div className="flex items-center justify-between border-b border-[#F0EAE1] pb-4">
               <div className="flex items-center gap-3">
-                <Package className="w-6 h-6 text-emerald-400" />
-                <h2 className="text-base md:text-lg font-bold text-slate-100">我的訂單與採買進度</h2>
+                <Package className="w-6 h-6 text-[#8C6239]" />
+                <h2 className="text-base md:text-lg font-bold text-[#3E362E]">我的訂單與採買進度</h2>
               </div>
-              <button onClick={() => setOrdersModalOpen(false)} className="text-slate-400 hover:text-slate-200 p-1 cursor-pointer"><X className="w-5 h-5" /></button>
+              <button onClick={() => setOrdersModalOpen(false)} className="text-[#8C7D70] hover:text-[#3E362E] p-1 cursor-pointer"><X className="w-5 h-5" /></button>
             </div>
 
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
-              <button onClick={() => setBuyerOrderTab('active')} className={`py-2 rounded-lg text-[11px] font-bold transition cursor-pointer ${buyerOrderTab === 'active' ? 'bg-slate-800 text-emerald-400' : 'text-slate-400'}`}>進行中 ({activeBuyerOrders.length})</button>
-              <button onClick={() => setBuyerOrderTab('shipping')} className={`py-2 rounded-lg text-[11px] font-bold transition cursor-pointer ${buyerOrderTab === 'shipping' ? 'bg-slate-800 text-blue-400' : 'text-slate-400'}`}>準備出貨 ({shippingBuyerOrders.length})</button>
-              <button onClick={() => setBuyerOrderTab('shipped')} className={`py-2 rounded-lg text-[11px] font-bold transition cursor-pointer ${buyerOrderTab === 'shipped' ? 'bg-slate-800 text-purple-400' : 'text-slate-400'}`}>已出貨 ({shippedBuyerOrders.length})</button>
-              <button onClick={() => setBuyerOrderTab('completed')} className={`py-2 rounded-lg text-[11px] font-bold transition cursor-pointer ${buyerOrderTab === 'completed' ? 'bg-slate-800 text-slate-200' : 'text-slate-400'}`}>已完成 ({completedBuyerOrders.length})</button>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-1 bg-[#FAF8F5] p-1 rounded-xl border border-[#EAE3D9]">
+              <button onClick={() => setBuyerOrderTab('active')} className={`py-2 rounded-lg text-[11px] font-bold transition cursor-pointer ${buyerOrderTab === 'active' ? 'bg-[#8C6239] text-white shadow-2xs' : 'text-[#7A6B5D]'}`}>進行中 ({activeBuyerOrders.length})</button>
+              <button onClick={() => setBuyerOrderTab('shipping')} className={`py-2 rounded-lg text-[11px] font-bold transition cursor-pointer ${buyerOrderTab === 'shipping' ? 'bg-[#5A7D6C] text-white shadow-2xs' : 'text-[#7A6B5D]'}`}>準備出貨 ({shippingBuyerOrders.length})</button>
+              <button onClick={() => setBuyerOrderTab('shipped')} className={`py-2 rounded-lg text-[11px] font-bold transition cursor-pointer ${buyerOrderTab === 'shipped' ? 'bg-[#5B879E] text-white shadow-2xs' : 'text-[#7A6B5D]'}`}>已出貨 ({shippedBuyerOrders.length})</button>
+              <button onClick={() => setBuyerOrderTab('completed')} className={`py-2 rounded-lg text-[11px] font-bold transition cursor-pointer ${buyerOrderTab === 'completed' ? 'bg-[#3E362E] text-white shadow-2xs' : 'text-[#7A6B5D]'}`}>已完成 ({completedBuyerOrders.length})</button>
             </div>
 
             <div className="space-y-3 max-h-[55vh] overflow-y-auto pr-1">
               {displayedBuyerOrders.length === 0 ? (
-                <div className="bg-slate-950/60 p-10 rounded-2xl text-center border border-slate-800 text-slate-400 text-xs">目前沒有此分類的訂單紀錄</div>
+                <div className="bg-[#FAF8F5] p-10 rounded-2xl text-center border border-[#EAE3D9] text-[#9E8E7E] text-xs">目前沒有此分類的訂單紀錄</div>
               ) : (
                 displayedBuyerOrders.map((g, idx) => {
                   const currentShipping = g.shipping_fee
@@ -1466,15 +1517,15 @@ function StoreContent() {
                   const displayCouponCode = appliedCoupon ? appliedCoupon.code : g.coupon_code
 
                   return (
-                    <div key={idx} className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-3 text-xs">
-                      <div className="flex justify-between items-center border-b border-slate-800 pb-2">
-                        <span className="bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 px-2.5 py-1 rounded font-bold">{g.batch_name}</span>
+                    <div key={idx} className="bg-[#FAF8F5] border border-[#EAE3D9] rounded-2xl p-4 space-y-3 text-xs">
+                      <div className="flex justify-between items-center border-b border-[#EAE3D9] pb-2">
+                        <span className="bg-white border border-[#DFD2C3] text-[#8C6239] px-2.5 py-1 rounded-lg font-bold">{g.batch_name}</span>
                         <div className="text-right font-mono">
-                          <span className="text-[11px] text-slate-400">
-                            小計 NT$ {g.items_subtotal.toLocaleString()} + 運費 <span className="text-amber-400">{currentShipping === 0 ? '免運' : `NT$ ${currentShipping}`}</span>
-                            {displayDiscount > 0 && <span className="text-rose-400"> - 優惠({displayCouponCode}) NT$ {displayDiscount}</span>} = 
+                          <span className="text-[11px] text-[#8C7D70]">
+                            小計 NT$ {g.items_subtotal.toLocaleString()} + 運費 <span className="text-[#A67649] font-bold">{currentShipping === 0 ? '免運' : `NT$ ${currentShipping}`}</span>
+                            {displayDiscount > 0 && <span className="text-[#C86D51]"> - 優惠({displayCouponCode}) NT$ {displayDiscount}</span>} = 
                           </span>
-                          <span className="text-emerald-400 font-bold text-sm ml-1">NT$ {g.total_amount.toLocaleString()}</span>
+                          <span className="text-[#5A7D6C] font-bold text-sm ml-1">NT$ {g.total_amount.toLocaleString()}</span>
                         </div>
                       </div>
 
@@ -1483,29 +1534,29 @@ function StoreContent() {
                           const isBought = it.status === 'bought'
                           const isFailed = it.status === 'failed'
                           return (
-                            <div key={iIdx} className="flex justify-between items-center text-slate-200">
+                            <div key={iIdx} className="flex justify-between items-center text-[#3E362E]">
                               <div className="flex items-center gap-2">
-                                <span className={`font-medium ${isFailed ? 'line-through text-slate-500' : ''}`}>• {it.name} {it.variant ? `(${it.variant})` : ''} × {it.quantity}</span>
-                                {isBought && <span className="bg-emerald-500/20 text-emerald-400 text-[10px] px-2 py-0.5 rounded font-bold">✓ 買到</span>}
-                                {isFailed && <span className="bg-rose-500/20 text-rose-400 text-[10px] px-2 py-0.5 rounded font-bold">✕ 缺貨</span>}
-                                {!isBought && !isFailed && <span className="bg-amber-500/20 text-amber-400 text-[10px] px-2 py-0.5 rounded font-bold">⏳ 搶單中</span>}
+                                <span className={`font-medium ${isFailed ? 'line-through text-[#A89B8E]' : ''}`}>• {it.name} {it.variant ? `(${it.variant})` : ''} × {it.quantity}</span>
+                                {isBought && <span className="bg-[#EBF2EE] text-[#5A7D6C] border border-[#C5D8CE] text-[10px] px-2 py-0.5 rounded font-bold">✓ 買到</span>}
+                                {isFailed && <span className="bg-[#FDF2EE] text-[#C86D51] border border-[#F1C5B8] text-[10px] px-2 py-0.5 rounded font-bold">✕ 缺貨</span>}
+                                {!isBought && !isFailed && <span className="bg-[#F4ECE1] text-[#A67649] border border-[#E2D3C1] text-[10px] px-2 py-0.5 rounded font-bold">⏳ 搶單中</span>}
                               </div>
-                              <span className={`font-mono ${isFailed ? 'line-through text-slate-500' : 'text-emerald-400 font-bold'}`}>NT$ {it.price * it.quantity}</span>
+                              <span className={`font-mono ${isFailed ? 'line-through text-[#A89B8E]' : 'text-[#5A7D6C] font-bold'}`}>NT$ {it.price * it.quantity}</span>
                             </div>
                           )
                         })}
                       </div>
 
                       {g.overallState === 'ready_to_pay' && !appliedCoupon && myClaimedCoupons.length > 0 && (
-                        <div className="pt-2 border-t border-slate-800 space-y-1">
-                          <span className="text-[11px] text-slate-400 block font-medium">✨ 選擇您錢包中的優惠券：</span>
+                        <div className="pt-2 border-t border-[#EAE3D9] space-y-1">
+                          <span className="text-[11px] text-[#7A6B5D] block font-medium">✨ 選擇您錢包中的優惠券：</span>
                           <div className="flex flex-wrap gap-1.5">
                             {myClaimedCoupons.map((mc) => (
                               <button
                                 key={mc.id}
                                 type="button"
                                 onClick={() => handleSelectCouponToApply(g.uniqueKey, mc, g.items_subtotal)}
-                                className="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 border border-emerald-500/40 text-emerald-400 rounded-lg text-[11px] font-bold transition cursor-pointer"
+                                className="px-2.5 py-1 bg-white hover:bg-[#F5EFE8] border border-[#DFD2C3] text-[#8C6239] rounded-lg text-[11px] font-bold transition cursor-pointer"
                               >
                                 🎟️ {mc.code} (折${mc.discount_amount})
                               </button>
@@ -1515,25 +1566,25 @@ function StoreContent() {
                       )}
 
                       {displayDiscount > 0 && (
-                        <div className="bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 p-2.5 rounded-xl text-xs font-bold flex items-center justify-between">
+                        <div className="bg-[#EBF2EE] border border-[#C5D8CE] text-[#5A7D6C] p-2.5 rounded-xl text-xs font-bold flex items-center justify-between">
                           <span className="flex items-center gap-1.5">
-                            <Ticket className="w-4 h-4 text-emerald-400" />
+                            <Ticket className="w-4 h-4 text-[#5A7D6C]" />
                             已使用優惠券：<strong>{displayCouponCode}</strong> (折抵 NT$ {displayDiscount})
                           </span>
                           {g.overallState === 'ready_to_pay' && appliedCoupon && (
-                            <button onClick={() => setAppliedCoupons(prev => { const copy = {...prev}; delete copy[g.uniqueKey]; return copy; })} className="text-rose-400 hover:underline text-[11px]">移除</button>
+                            <button onClick={() => setAppliedCoupons(prev => { const copy = {...prev}; delete copy[g.uniqueKey]; return copy; })} className="text-[#C86D51] hover:underline text-[11px]">移除</button>
                           )}
                         </div>
                       )}
 
                       {g.pay_status === 'reported' && (
-                        <div className="bg-amber-500/10 border border-amber-500/30 text-amber-400 p-2.5 rounded-xl font-bold flex items-center justify-center gap-1.5">
+                        <div className="bg-[#F4ECE1] border border-[#E2D3C1] text-[#A67649] p-2.5 rounded-xl font-bold flex items-center justify-center gap-1.5">
                           <Clock className="w-4 h-4 animate-pulse" /> ⏳ 匯款資訊已送出，等待賣家查帳中...
                         </div>
                       )}
 
                       {g.overallState === 'ready_to_pay' && (
-                        <div className="pt-2 border-t border-slate-800 flex justify-end">
+                        <div className="pt-2 border-t border-[#EAE3D9] flex justify-end">
                           <button
                             onClick={() => {
                               const coupon = appliedCoupons[g.uniqueKey]
@@ -1550,7 +1601,7 @@ function StoreContent() {
                               setShippingPhone(savedPhone)
                               setShippingStore(savedStore)
                             }}
-                            className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs transition flex items-center gap-1.5 cursor-pointer shadow-md"
+                            className="px-4 py-2.5 bg-[#8C6239] hover:bg-[#734F2C] text-white font-bold rounded-xl text-xs transition flex items-center gap-1.5 cursor-pointer shadow-xs"
                           >
                             <CreditCard className="w-4 h-4" /> 匯款與填寫取件門市
                           </button>
@@ -1566,67 +1617,68 @@ function StoreContent() {
         </div>
       )}
 
+      {/* 結帳轉帳回報 Modal */}
       {payModalBatch && (
-        <div className="fixed inset-0 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <h3 className="text-lg font-bold text-white flex items-center gap-2">
-                <Truck className="w-5 h-5 text-emerald-400" /> {payModalBatch.batch_name}・結帳轉帳
+        <div className="fixed inset-0 bg-[#3E362E]/50 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+          <div className="bg-white border border-[#EAE3D9] rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-[#F0EAE1] pb-3">
+              <h3 className="text-lg font-bold text-[#3E362E] flex items-center gap-2">
+                <Truck className="w-5 h-5 text-[#8C6239]" /> {payModalBatch.batch_name}・結帳轉帳
               </h3>
-              <button onClick={() => setPayModalBatch(null)} className="text-slate-400 hover:text-slate-200"><X className="w-5 h-5" /></button>
+              <button onClick={() => setPayModalBatch(null)} className="text-[#8C7D70] hover:text-[#3E362E]"><X className="w-5 h-5" /></button>
             </div>
 
-            <div className="bg-slate-950 p-4 rounded-2xl border border-slate-800 text-sm space-y-2">
+            <div className="bg-[#FAF8F5] p-4 rounded-2xl border border-[#EAE3D9] text-sm space-y-2">
               <div className="flex justify-between items-center">
-                <span className="text-slate-400">本次應匯總額 (含運與折扣)</span>
-                <span className="text-emerald-400 font-mono font-bold text-xl">NT$ {payModalBatch.amount.toLocaleString()}</span>
+                <span className="text-[#7A6B5D]">本次應匯總額 (含運與折扣)</span>
+                <span className="text-[#5A7D6C] font-mono font-bold text-xl">NT$ {payModalBatch.amount.toLocaleString()}</span>
               </div>
-              {payModalBatch.couponCode && <div className="text-xs text-rose-400">* 已使用優惠券「{payModalBatch.couponCode}」折抵 NT$ {payModalBatch.discountAmount}（送出後將自動自錢包移除）</div>}
-              <div className="pt-2 border-t border-slate-800/80 text-xs text-slate-300 space-y-1.5">
-                <p>🏦 銀行代碼：<span className="text-white font-mono font-bold">004 (臺灣銀行)</span></p>
-                <p>💳 匯款帳號：<span className="text-white font-mono font-bold">0270-0869-3821</span></p>
-                <p>👤 戶名：<span className="text-white font-bold">林O妤</span></p>
+              {payModalBatch.couponCode && <div className="text-xs text-[#C86D51] font-medium">* 已使用優惠券「{payModalBatch.couponCode}」折抵 NT$ {payModalBatch.discountAmount}（送出後將自動自錢包移除）</div>}
+              <div className="pt-2 border-t border-[#EAE3D9] text-xs text-[#5C4938] space-y-1.5">
+                <p>🏦 銀行代碼：<span className="text-[#3E362E] font-mono font-bold">004 (臺灣銀行)</span></p>
+                <p>💳 匯款帳號：<span className="text-[#3E362E] font-mono font-bold">0270-0869-3821</span></p>
+                <p>👤 戶名：<span className="text-[#3E362E] font-bold">林O妤</span></p>
               </div>
             </div>
 
             <form onSubmit={handleReportPayment} className="space-y-4 text-sm">
               <div>
-                <label className="text-slate-300 block mb-1.5 font-medium text-xs">匯款完成後，請輸入帳號末五碼（剛好 5 碼） <span className="text-rose-500">*必填</span></label>
-                <input type="text" required maxLength={5} placeholder="例：88990" value={bankLast5} onChange={(e) => setBankLast5(e.target.value)} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-slate-100 font-mono text-center tracking-widest text-base focus:outline-none focus:border-emerald-400" />
+                <label className="text-[#5C4938] block mb-1.5 font-medium text-xs">匯款完成後，請輸入帳號末五碼（剛好 5 碼） <span className="text-[#C86D51]">*必填</span></label>
+                <input type="text" required maxLength={5} placeholder="例：88990" value={bankLast5} onChange={(e) => setBankLast5(e.target.value)} className="w-full bg-[#FAF8F5] border border-[#DFD5C9] rounded-xl px-4 py-3 text-[#3E362E] font-mono text-center tracking-widest text-base focus:outline-none focus:border-[#8C6239]" />
               </div>
 
-              <div className="pt-3 border-t border-slate-800 space-y-3">
+              <div className="pt-3 border-t border-[#F0EAE1] space-y-3">
                 <div className="flex justify-between items-center">
-                  <span className="text-xs text-emerald-400 font-bold flex items-center gap-1"><MapPin className="w-4 h-4" /> 7-11 寄貨資料（0 元包裹純取貨）</span>
+                  <span className="text-xs text-[#8C6239] font-bold flex items-center gap-1"><MapPin className="w-4 h-4" /> 7-11 寄貨資料（0 元包裹純取貨）</span>
                   {savedName && (
-                    <button type="button" onClick={() => { setShippingName(savedName); setShippingPhone(savedPhone); setShippingStore(savedStore); }} className="text-[11px] bg-emerald-500/20 text-emerald-400 px-2.5 py-1 rounded-lg font-bold hover:bg-emerald-500/30 cursor-pointer">
+                    <button type="button" onClick={() => { setShippingName(savedName); setShippingPhone(savedPhone); setShippingStore(savedStore); }} className="text-[11px] bg-[#EBF2EE] text-[#5A7D6C] border border-[#C5D8CE] px-2.5 py-1 rounded-lg font-bold hover:bg-[#DCE8E1] cursor-pointer">
                       ⚡ 一鍵代入常用資料
                     </button>
                   )}
                 </div>
 
                 <div>
-                  <label className="text-slate-300 block mb-1 text-xs">取件人真實姓名 (領件需核對證件) <span className="text-rose-500">*必填</span></label>
-                  <input type="text" required placeholder="例：林小魚" value={shippingName} onChange={(e) => setShippingName(e.target.value)} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-emerald-400 text-xs md:text-sm" />
+                  <label className="text-[#5C4938] block mb-1 text-xs">取件人真實姓名 (領件需核對證件) <span className="text-[#C86D51]">*必填</span></label>
+                  <input type="text" required placeholder="例：林小魚" value={shippingName} onChange={(e) => setShippingName(e.target.value)} className="w-full bg-[#FAF8F5] border border-[#DFD5C9] rounded-xl px-3.5 py-2.5 text-[#3E362E] placeholder:text-[#B5A99C] focus:outline-none focus:border-[#8C6239] text-xs md:text-sm" />
                 </div>
 
                 <div>
-                  <label className="text-slate-300 block mb-1 text-xs">取件人手機號碼 (10碼，09開頭) <span className="text-rose-500">*必填</span></label>
-                  <input type="tel" required maxLength={10} placeholder="例：0912345678" value={shippingPhone} onChange={(e) => setShippingPhone(e.target.value)} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-slate-100 font-mono placeholder:text-slate-600 focus:outline-none focus:border-emerald-400 text-xs md:text-sm" />
+                  <label className="text-[#5C4938] block mb-1 text-xs">取件人手機號碼 (10碼，09開頭) <span className="text-[#C86D51]">*必填</span></label>
+                  <input type="tel" required maxLength={10} placeholder="例：0912345678" value={shippingPhone} onChange={(e) => setShippingPhone(e.target.value)} className="w-full bg-[#FAF8F5] border border-[#DFD5C9] rounded-xl px-3.5 py-2.5 text-[#3E362E] font-mono placeholder:text-[#B5A99C] focus:outline-none focus:border-[#8C6239] text-xs md:text-sm" />
                 </div>
 
                 <div>
                   <div className="flex items-center justify-between mb-1">
-                    <label className="text-slate-300 text-xs">7-11 門市名稱與店號 <span className="text-rose-500">*必填</span></label>
-                    <button type="button" onClick={open711Map} className="text-xs text-amber-400 hover:text-amber-300 underline flex items-center gap-1 font-medium cursor-pointer">
+                    <label className="text-[#5C4938] text-xs">7-11 門市名稱與店號 <span className="text-[#C86D51]">*必填</span></label>
+                    <button type="button" onClick={open711Map} className="text-xs text-[#8C6239] hover:underline flex items-center gap-1 font-bold cursor-pointer">
                       🗺️ 開啟 7-11 地圖選門市 <ExternalLink className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                  <input type="text" required readOnly onClick={open711Map} placeholder="請點擊右上角按鈕選擇 7-11 門市" value={shippingStore} className="w-full bg-slate-950/90 border border-slate-700 rounded-xl px-3.5 py-2.5 text-emerald-300 font-medium placeholder:text-slate-500 focus:outline-none focus:border-emerald-400 text-xs md:text-sm cursor-pointer select-none" />
+                  <input type="text" required readOnly onClick={open711Map} placeholder="請點擊右上角按鈕選擇 7-11 門市" value={shippingStore} className="w-full bg-[#F5EFE8] border border-[#DFD5C9] rounded-xl px-3.5 py-2.5 text-[#5C4938] font-bold placeholder:text-[#9E8E7E] focus:outline-none focus:border-[#8C6239] text-xs md:text-sm cursor-pointer select-none" />
                 </div>
               </div>
 
-              <button type="submit" disabled={reportingPay} className="w-full mt-3 py-3.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs md:text-sm flex items-center justify-center gap-2 shadow-lg shadow-emerald-950/40 transition cursor-pointer">
+              <button type="submit" disabled={reportingPay} className="w-full mt-3 py-3.5 bg-[#8C6239] hover:bg-[#734F2C] text-white font-bold rounded-xl text-xs md:text-sm flex items-center justify-center gap-2 shadow-sm transition cursor-pointer">
                 <Send className="w-4 h-4" /> {reportingPay ? '送出中...' : '送出後五碼與寄貨資料，通知賣家查帳'}
               </button>
             </form>
@@ -1634,88 +1686,90 @@ function StoreContent() {
         </div>
       )}
 
+      {/* 已加入購物車提示窗 */}
       {addedItemModal && (
-        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-sm w-full p-6 text-center space-y-4 shadow-2xl">
-            <div className="w-14 h-14 bg-emerald-500/10 border border-emerald-500/20 rounded-full flex items-center justify-center mx-auto text-emerald-400"><CheckCircle className="w-7 h-7" /></div>
+        <div className="fixed inset-0 bg-[#3E362E]/45 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+          <div className="bg-white border border-[#EAE3D9] rounded-3xl max-w-sm w-full p-6 text-center space-y-4 shadow-2xl">
+            <div className="w-14 h-14 bg-[#EBF2EE] border border-[#C5D8CE] rounded-full flex items-center justify-center mx-auto text-[#5A7D6C]"><CheckCircle className="w-7 h-7" /></div>
             <div>
-              <h3 className="text-lg font-bold text-slate-100">已加入購物車！</h3>
-              <p className="text-sm text-slate-300 mt-1">{addedItemModal.name}{addedItemModal.variant ? ` (${addedItemModal.variant})` : ''}</p>
-              <p className="text-emerald-400 font-mono font-bold mt-1 text-base">NT$ {addedItemModal.price.toLocaleString()}</p>
+              <h3 className="text-lg font-bold text-[#3E362E]">已加入購物車！</h3>
+              <p className="text-sm text-[#7A6B5D] mt-1">{addedItemModal.name}{addedItemModal.variant ? ` (${addedItemModal.variant})` : ''}</p>
+              <p className="text-[#5A7D6C] font-mono font-bold mt-1 text-base">NT$ {addedItemModal.price.toLocaleString()}</p>
             </div>
             <div className="grid grid-cols-2 gap-3 pt-2">
-              <button type="button" onClick={() => setAddedItemModal(null)} className="py-3 bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium rounded-xl text-xs md:text-sm transition cursor-pointer">繼續搶其他款</button>
-              <button type="button" onClick={() => { setAddedItemModal(null); setIsCartOpen(true); }} className="py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs md:text-sm transition shadow-lg shadow-emerald-900/30 cursor-pointer">查看購物車 ({totalCount})</button>
+              <button type="button" onClick={() => setAddedItemModal(null)} className="py-3 bg-[#F5EFE8] hover:bg-[#EAE1D6] text-[#5C4938] font-bold rounded-xl text-xs md:text-sm transition cursor-pointer">繼續搶其他款</button>
+              <button type="button" onClick={() => { setAddedItemModal(null); setIsCartOpen(true); }} className="py-3 bg-[#8C6239] hover:bg-[#734F2C] text-white font-bold rounded-xl text-xs md:text-sm transition shadow-xs cursor-pointer">查看購物車 ({totalCount})</button>
             </div>
           </div>
         </div>
       )}
 
+      {/* 購物車側邊/居中 Modal */}
       {isCartOpen && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <h2 className="text-base md:text-lg font-bold text-slate-100 flex items-center gap-2"><ShoppingCart className="w-5 h-5 text-emerald-400" /> 購物車 ({totalCount})</h2>
-              <button onClick={() => setIsCartOpen(false)} className="text-slate-400 hover:text-slate-200 p-1 cursor-pointer"><X className="w-5 h-5" /></button>
+        <div className="fixed inset-0 bg-[#3E362E]/50 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+          <div className="bg-white border border-[#EAE3D9] rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-[#F0EAE1] pb-3">
+              <h2 className="text-base md:text-lg font-bold text-[#3E362E] flex items-center gap-2"><ShoppingCart className="w-5 h-5 text-[#8C6239]" /> 購物車 ({totalCount})</h2>
+              <button onClick={() => setIsCartOpen(false)} className="text-[#8C7D70] hover:text-[#3E362E] p-1 cursor-pointer"><X className="w-5 h-5" /></button>
             </div>
 
             {cart.length === 0 ? (
-              <p className="text-slate-400 text-sm text-center py-10">購物車是空的</p>
+              <p className="text-[#9E8E7E] text-sm text-center py-10">購物車目前是空的喔</p>
             ) : (
               <div className="space-y-4">
                 <div className="space-y-2.5 max-h-60 overflow-y-auto pr-1">
                   {cart.map((item) => (
-                    <div key={item.id} className="flex justify-between items-center text-xs md:text-sm bg-slate-950/70 p-3.5 rounded-2xl border border-slate-800/60">
+                    <div key={item.id} className="flex justify-between items-center text-xs md:text-sm bg-[#FAF8F5] p-3.5 rounded-2xl border border-[#EAE3D9]">
                       <div className="space-y-1">
                         <div className="flex items-center gap-2">
-                          <span className="text-xs bg-slate-800 text-emerald-400 px-2 py-0.5 rounded font-medium">{item.batch_name}</span>
-                          <p className="font-bold text-slate-100">{item.name}</p>
+                          <span className="text-xs bg-white border border-[#DFD2C3] text-[#8C6239] px-2 py-0.5 rounded font-bold">{item.batch_name}</span>
+                          <p className="font-bold text-[#3E362E]">{item.name}</p>
                         </div>
-                        {item.selectedVariant && <span className="text-xs text-slate-400 block">規格：{item.selectedVariant}</span>}
-                        <p className="text-xs text-slate-300 font-mono">NT$ {item.price.toLocaleString()}</p>
+                        {item.selectedVariant && <span className="text-xs text-[#8C7D70] block">規格：{item.selectedVariant}</span>}
+                        <p className="text-xs text-[#5A7D6C] font-bold font-mono">NT$ {item.price.toLocaleString()}</p>
                       </div>
                       <div className="flex items-center gap-2.5">
-                        <button type="button" onClick={() => updateQuantity(item.id, -1)} className="w-7 h-7 bg-slate-800 rounded-xl hover:bg-slate-700 text-slate-200 flex items-center justify-center font-bold cursor-pointer text-sm">-</button>
-                        <span className="w-5 text-center font-mono text-slate-100 font-bold">{item.quantity}</span>
-                        <button type="button" onClick={() => updateQuantity(item.id, 1)} className="w-7 h-7 bg-slate-800 rounded-xl hover:bg-slate-700 text-slate-200 flex items-center justify-center font-bold cursor-pointer text-sm">+</button>
+                        <button type="button" onClick={() => updateQuantity(item.id, -1)} className="w-7 h-7 bg-white border border-[#DFD5C9] rounded-xl hover:bg-[#F5EFE8] text-[#5C4938] flex items-center justify-center font-bold cursor-pointer text-sm">-</button>
+                        <span className="w-5 text-center font-mono text-[#3E362E] font-bold">{item.quantity}</span>
+                        <button type="button" onClick={() => updateQuantity(item.id, 1)} className="w-7 h-7 bg-white border border-[#DFD5C9] rounded-xl hover:bg-[#F5EFE8] text-[#5C4938] flex items-center justify-center font-bold cursor-pointer text-sm">+</button>
                       </div>
                     </div>
                   ))}
                 </div>
 
-                <div className="space-y-1.5 pt-3 border-t border-slate-800 text-xs text-slate-300">
+                <div className="space-y-1.5 pt-3 border-t border-[#F0EAE1] text-xs text-[#7A6B5D]">
                   <div className="flex justify-between">
                     <span>商品小計</span>
-                    <span className="font-mono">NT$ {itemsSubtotal.toLocaleString()}</span>
+                    <span className="font-mono text-[#3E362E] font-medium">NT$ {itemsSubtotal.toLocaleString()}</span>
                   </div>
                   <div className="flex justify-between items-center">
-                    <span>運費 <span className="text-[10px] text-slate-500">(滿 NT$ {thresholdSetting} 免運)</span></span>
-                    <span className="font-mono">{shippingFee === 0 ? <strong className="text-emerald-400">免運費</strong> : `NT$ ${shippingFee}`}</span>
+                    <span>運費 <span className="text-[10px] text-[#9E8E7E]">(滿 NT$ {thresholdSetting} 免運)</span></span>
+                    <span className="font-mono">{shippingFee === 0 ? <strong className="text-[#5A7D6C]">免運費</strong> : `NT$ ${shippingFee}`}</span>
                   </div>
                 </div>
 
-                <div className="pt-2 flex justify-between font-bold text-slate-100 text-base border-t border-slate-800">
+                <div className="pt-2 flex justify-between font-bold text-[#3E362E] text-base border-t border-[#F0EAE1]">
                   <span>預估總金額 (含運)</span>
-                  <span className="text-emerald-400 font-mono text-lg font-black">NT$ {totalPrice.toLocaleString()}</span>
+                  <span className="text-[#5A7D6C] font-mono text-lg font-black">NT$ {totalPrice.toLocaleString()}</span>
                 </div>
 
-                <form onSubmit={handleSubmitOrder} className="space-y-3 pt-2 border-t border-slate-800">
+                <form onSubmit={handleSubmitOrder} className="space-y-3 pt-2 border-t border-[#F0EAE1]">
                   {lineUser && (
-                    <div className="bg-emerald-500/10 border border-emerald-500/20 p-3.5 rounded-2xl flex items-center gap-3.5">
-                      {lineUser.pictureUrl ? <img src={lineUser.pictureUrl} alt={lineUser.displayName} className="w-9 h-9 rounded-full object-cover border border-emerald-500/40" /> : <div className="w-9 h-9 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center font-bold text-sm">{lineUser.displayName[0]}</div>}
+                    <div className="bg-[#FAF8F5] border border-[#EAE3D9] p-3.5 rounded-2xl flex items-center gap-3.5">
+                      {lineUser.pictureUrl ? <img src={lineUser.pictureUrl} alt={lineUser.displayName} className="w-9 h-9 rounded-full object-cover border border-[#D5C7B8]" /> : <div className="w-9 h-9 rounded-full bg-[#F3ECE4] text-[#8C6239] flex items-center justify-center font-bold text-sm">{lineUser.displayName[0]}</div>}
                       <div className="text-xs md:text-sm">
                         <div className="flex items-center gap-2">
-                          <span className="font-bold text-emerald-400">{lineUser.displayName}</span>
-                          <span className="bg-emerald-500/20 text-emerald-400 text-xs px-2 py-0.5 rounded-full font-medium">LINE 已綁定</span>
+                          <span className="font-bold text-[#3E362E]">{lineUser.displayName}</span>
+                          <span className="bg-[#EBF2EE] text-[#5A7D6C] border border-[#C5D8CE] text-xs px-2 py-0.5 rounded-full font-bold">LINE 已綁定</span>
                         </div>
-                        <span className="text-slate-400 block text-xs mt-0.5">溫層商品請分開獨立結帳</span>
+                        <span className="text-[#8C7D70] block text-xs mt-0.5">溫層商品請分開獨立結帳</span>
                       </div>
                     </div>
                   )}
 
                   <div className="grid grid-cols-2 gap-3 pt-1">
-                    <button type="button" onClick={() => setIsCartOpen(false)} className="w-full py-3.5 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold rounded-xl text-sm transition cursor-pointer">繼續選購</button>
-                    <button type="submit" disabled={submitting || !lineUser} className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 text-white font-bold rounded-xl text-sm transition shadow-lg shadow-emerald-900/40 cursor-pointer">
+                    <button type="button" onClick={() => setIsCartOpen(false)} className="w-full py-3.5 bg-[#F5EFE8] hover:bg-[#EAE1D6] text-[#5C4938] font-bold rounded-xl text-sm transition cursor-pointer">繼續選購</button>
+                    <button type="submit" disabled={submitting || !lineUser} className="w-full py-3.5 bg-[#8C6239] hover:bg-[#734F2C] disabled:bg-[#E5DDD3] disabled:text-[#A89B8E] text-white font-bold rounded-xl text-sm transition shadow-sm cursor-pointer">
                       {submitting ? '登記中...' : '⚡️ 登記搶單'}
                     </button>
                   </div>
@@ -1731,7 +1785,7 @@ function StoreContent() {
 
 export default function StoreFront() {
   return (
-    <Suspense fallback={<div className="min-h-screen bg-slate-950 text-slate-500 flex items-center justify-center text-sm">載入商場中...</div>}>
+    <Suspense fallback={<div className="min-h-screen bg-[#FAF8F5] text-[#8C7D70] flex items-center justify-center text-sm">載入選物中...</div>}>
       <StoreContent />
     </Suspense>
   )

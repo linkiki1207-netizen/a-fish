@@ -35,7 +35,6 @@ export default function AdminSettingsPage() {
   const fetchSettingsAndCoupons = async () => {
     setLoading(true)
     try {
-      // 1. 抓取全站設定
       const { data: settingData } = await supabase
         .from('site_settings')
         .select('*')
@@ -49,7 +48,6 @@ export default function AdminSettingsPage() {
         setAnnouncement(settingData.announcement || '')
       }
 
-      // 2. 抓取優惠券列表
       const { data: couponData } = await supabase
         .from('coupons')
         .select('*')

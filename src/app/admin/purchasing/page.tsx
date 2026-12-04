@@ -31,6 +31,7 @@ interface AggregatedItem {
 interface Batch {
   id: string
   name: string
+  status?: string
 }
 
 interface Product {
@@ -50,7 +51,6 @@ export default function PurchaseSummaryPage() {
   const [loading, setLoading] = useState(true)
   const [updatingKey, setUpdatingKey] = useState<string | null>(null)
 
-  // 🟢 控制「部分採買數量調整」的彈窗或輸入狀態：key -> 實際買到數量
   const [customQtyMap, setCustomQtyMap] = useState<Record<string, number>>({})
 
   useEffect(() => {
@@ -62,7 +62,7 @@ export default function PurchaseSummaryPage() {
     try {
       const { data: batchData } = await supabase
         .from('batches')
-        .select('id, name')
+        .select('id, name, status')
         .order('created_at', { ascending: false })
 
       if (batchData) setBatches(batchData)
@@ -73,11 +73,10 @@ export default function PurchaseSummaryPage() {
 
       if (productData) setProducts(productData)
 
-      // 🟢 確保訂單依照 created_at 升序或降序抓取，我們後續會嚴格依下單時間排序
       const { data: orderData, error } = await supabase
         .from('orders')
         .select('*')
-        .order('created_at', { ascending: true }) // 先搶先贏：由舊到新排序
+        .order('created_at', { ascending: true })
 
       if (error) throw error
       if (orderData) setOrders(orderData)
@@ -105,14 +104,23 @@ export default function PurchaseSummaryPage() {
     return '現貨專區'
   }
 
+  // 🌟 透過狀態為 ended 的批次來自動隱藏採購彙總清單
+  const endedBatchIds = new Set(batches.filter(b => b.status === 'ended').map(b => b.id))
+  const endedBatchNames = new Set(batches.filter(b => b.status === 'ended').map(b => b.name))
+
   const aggregatedMap: Record<string, AggregatedItem> = {}
 
   orders.forEach((ord) => {
     if (ord.status === 'completed') return
 
+    if (ord.batch_id && endedBatchIds.has(ord.batch_id)) return
+
     if (ord.items && Array.isArray(ord.items)) {
       ord.items.forEach((item: any) => {
         const itemBatchName = resolveBatchName(ord, item)
+        
+        if (endedBatchNames.has(itemBatchName)) return
+
         const variant = item.selectedVariant || '單一規格'
         const key = `${itemBatchName}_${item.name}_${variant}`
         const itemStatus = item.status || 'pending'
@@ -144,7 +152,6 @@ export default function PurchaseSummaryPage() {
     }
   })
 
-  // 🟢 關鍵核心：讓每項商品的買家名單嚴格依照下單時間（created_at）由先到後排序（先搶先贏）
   Object.values(aggregatedMap).forEach((item) => {
     item.buyers.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
 
@@ -181,16 +188,39 @@ export default function PurchaseSummaryPage() {
     return matchBatch && matchSearch
   })
 
-  // 🟢 支援部分採買數量分配（先搶先贏分配邏輯）
+  // 🌟 將批次狀態設為 ended，使其移至批次管理中心的「過去式 / 已結束批次」
+  const handleArchiveBatch = async (batchName: string) => {
+    const targetBatch = batches.find(b => b.name === batchName)
+    if (!targetBatch) {
+      alert('找不到此批次資料')
+      return
+    }
+
+    if (!confirm(`確定要將批次「${batchName}」結束並歸檔嗎？歸檔後將移至批次管理的「已結束批次」並從採購清單隱藏。`)) return
+
+    try {
+      const { error } = await supabase
+        .from('batches')
+        .update({ status: 'ended' })
+        .eq('id', targetBatch.id)
+
+      if (error) throw error
+
+      alert('🎉 批次已成功歸檔！')
+      setSelectedBatch('ALL')
+      await fetchData()
+    } catch (err: any) {
+      console.error(err)
+      alert(`歸檔失敗：${err.message || '未知錯誤'}`)
+    }
+  }
+
   const handleAllocateQuantity = async (targetItem: AggregatedItem, availableQty: number) => {
     setUpdatingKey(targetItem.key)
     try {
       let remainingQty = availableQty
-
-      // 追蹤每個訂單中該品項的新狀態
       const orderUpdates: Record<string, { items: any[] }> = {}
 
-      // 依照先搶先贏順序配置數量
       targetItem.buyers.forEach((b) => {
         let newBuyerStatus: 'bought' | 'failed' = 'failed'
 
@@ -198,7 +228,7 @@ export default function PurchaseSummaryPage() {
           newBuyerStatus = 'bought'
           remainingQty -= b.quantity
         } else {
-          newBuyerStatus = 'failed' // 數量不足，後面的人分配不到顯示缺貨
+          newBuyerStatus = 'failed'
         }
 
         const order = orders.find(o => o.id === b.orderId)
@@ -217,7 +247,6 @@ export default function PurchaseSummaryPage() {
         })
       })
 
-      // 寫回 Supabase 資料庫
       for (const [orderId, data] of Object.entries(orderUpdates)) {
         const order = orders.find(o => o.id === orderId)
         if (!order) continue
@@ -260,7 +289,6 @@ export default function PurchaseSummaryPage() {
     }
   }
 
-  // 傳統整張卡片一鍵更新（全部買到 / 全部缺貨 / 復原）
   const handleBatchUpdateCardStatus = async (targetItem: AggregatedItem, newStatus: 'bought' | 'failed' | 'pending') => {
     setUpdatingKey(targetItem.key)
     try {
@@ -326,6 +354,9 @@ export default function PurchaseSummaryPage() {
   const needBuyList = aggregatedList.filter(item => item.overallStatus === 'pending' || item.buyers.some(b => b.status === 'pending'))
   const purchasedHistoryList = aggregatedList.filter(item => item.overallStatus !== 'pending' && !item.buyers.some(b => b.status === 'pending'))
 
+  const currentSelectedBatchObj = batches.find(b => b.name === selectedBatch)
+  const isSelectedBatchActive = currentSelectedBatchObj && currentSelectedBatchObj.status !== 'ended'
+
   return (
     <div className="p-6 md:p-8 space-y-6 max-w-7xl mx-auto">
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
@@ -335,7 +366,7 @@ export default function PurchaseSummaryPage() {
             現場採購彙總清單 (先搶先贏自動分配)
           </h1>
           <p className="text-xs text-slate-400 mt-1">
-            買家名單已依下單時間先後排序。若數量不足，可輸入實際買到數量自動分配得標者！
+            買家名單已依下單時間先後排序。選取特定批次後，可於此處進行採買並一鍵歸檔至批次管理中心！
           </p>
         </div>
 
@@ -355,6 +386,24 @@ export default function PurchaseSummaryPage() {
           </button>
         </div>
       </div>
+
+      {/* 🌟 當前選中某個進行中的批次時，顯示「結算並歸檔此批次」按鈕 */}
+      {isSelectedBatchActive && (
+        <div className="bg-emerald-950/30 border border-emerald-500/40 p-4 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-lg">
+          <div>
+            <div className="text-xs font-bold text-emerald-400 flex items-center gap-1.5">
+              📦 當前檢視中的批次：「{selectedBatch}」
+            </div>
+            <p className="text-[11px] text-slate-400 mt-0.5">當現場採買與點收完畢後，點擊右側按鈕即可結束收單並將其歸檔至批次管理中心。</p>
+          </div>
+          <button
+            onClick={() => handleArchiveBatch(selectedBatch)}
+            className="px-4 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-xl text-xs transition flex items-center gap-1.5 cursor-pointer shadow-md whitespace-nowrap"
+          >
+            <Archive className="w-4 h-4" /> ✅ 採買完畢，將此批次正式歸檔
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-cols-2 gap-3 max-w-md p-1.5 bg-slate-900 border border-slate-800 rounded-2xl">
         <button
@@ -391,7 +440,7 @@ export default function PurchaseSummaryPage() {
         >
           全部 ({scopedList.length})
         </button>
-        {batches.map((b) => {
+        {batches.filter(b => b.status !== 'ended').map((b) => {
           const count = scopedList.filter(i => i.batch_name.includes(b.name) || b.name.includes(i.batch_name)).length
           if (count === 0) return null
           return (
@@ -505,7 +554,6 @@ export default function PurchaseSummaryPage() {
                   </div>
                 </div>
 
-                {/* 🟢 部分採買數量分配設定區 */}
                 {viewTab === 'need_buy' && (
                   <div className="pt-2 border-t border-slate-800 flex items-center gap-2 bg-slate-950/60 p-2.5 rounded-2xl">
                     <span className="text-[11px] text-slate-400 whitespace-nowrap">實買數量:</span>

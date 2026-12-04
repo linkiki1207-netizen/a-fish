@@ -79,12 +79,13 @@ export default function QuickAddPage() {
       .order('created_at', { ascending: false })
 
     if (data && data.length > 0) {
-      setBatches(data)
-      const firstActive = data.find(b => !b.status || b.status === 'active')
-      if (firstActive) {
-        setSelectedBatchId(firstActive.id)
+      // 🌟 自動過濾掉狀態為 ended 的已結束批次
+      const activeBatches = data.filter(b => b.status !== 'ended')
+      setBatches(activeBatches)
+      if (activeBatches.length > 0) {
+        setSelectedBatchId(activeBatches[0].id)
       } else {
-        setSelectedBatchId(data[0].id)
+        setSelectedBatchId('')
       }
     } else {
       setBatches([])
@@ -254,13 +255,11 @@ export default function QuickAddPage() {
   }
 
   const resolveTargetBatchInfo = () => {
-    // 只要有選擇批次，就抓取對應的批次 ID 與名稱；若沒有則給予預設名稱
     const selectedBatch = batches.find(b => b.id === selectedBatchId)
     if (selectedBatch) {
       return { batchId: selectedBatch.id, batchName: selectedBatch.name }
     }
 
-    // 若尚未建立批次，根據當前分類給予預設名稱
     if (mainCategory === 'selected') {
       const subName = subCategory === 'ambient' ? '常溫好物' : subCategory === 'refrigerated' ? '冷藏好物' : '冷凍好物'
       return { batchId: null, batchName: subName }
@@ -541,7 +540,6 @@ export default function QuickAddPage() {
         </div>
       )}
 
-      {/* 頂部頁面切換標籤 */}
       <div className="flex gap-3">
         <button
           onClick={() => setTopTab('form')}
@@ -572,8 +570,6 @@ export default function QuickAddPage() {
 
       {topTab === 'form' ? (
         <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 space-y-6 shadow-xl">
-          
-          {/* 1. 選擇主分類 (海外代購 / 嚴選好物) */}
           <div className="space-y-3">
             <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
               <Layers className="w-4 h-4 text-emerald-400" /> 1. 選擇上架主分類
@@ -604,7 +600,6 @@ export default function QuickAddPage() {
             </div>
           </div>
 
-          {/* 2. 選擇子分類 / 溫層 */}
           <div className="space-y-3">
             <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
               <Layers className="w-4 h-4 text-emerald-400" /> 2. 選擇子分類 / 溫層
@@ -673,7 +668,6 @@ export default function QuickAddPage() {
             )}
           </div>
 
-          {/* 🌟 3. 無論是海外代購還是嚴選好物，現在都顯示批次選擇與建立功能！ */}
           <div className="space-y-3 p-4 bg-slate-950/60 border border-slate-800 rounded-2xl">
             <div className="flex justify-between items-center">
               <label className="text-xs font-bold text-emerald-400 flex items-center gap-1.5">
@@ -692,7 +686,7 @@ export default function QuickAddPage() {
               <div className="flex gap-2 pt-1">
                 <input
                   type="text"
-                  placeholder="輸入新批次名稱（例：11月生鮮團）..."
+                  placeholder="輸入新批次名稱..."
                   value={newBatchName}
                   onChange={(e) => setNewBatchName(e.target.value)}
                   className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
@@ -712,10 +706,10 @@ export default function QuickAddPage() {
               onChange={(e) => setSelectedBatchId(e.target.value)}
               className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
             >
-              {batches.length === 0 ? (
-                <option value="">目前尚無批次，請點擊上方「建立新批次」</option>
+              {batches.filter(b => b.status !== 'ended').length === 0 ? (
+                <option value="">目前尚無進行中的批次，請點擊上方「建立新批次」</option>
               ) : (
-                batches.map(b => (
+                batches.filter(b => b.status !== 'ended').map(b => (
                   <option key={b.id} value={b.id}>
                     {b.name}
                   </option>
@@ -732,7 +726,7 @@ export default function QuickAddPage() {
               <input
                 type="text"
                 required
-                placeholder="例如：北海道干貝 / 泡菜"
+                placeholder="例如：日本北海道白色戀人"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
@@ -776,7 +770,7 @@ export default function QuickAddPage() {
             </div>
             <textarea
               rows={3}
-              placeholder="例如：&#10;原味&#10;辣味"
+              placeholder="例如：&#10;原味&#10;巧克力"
               value={variants}
               onChange={(e) => setVariants(e.target.value)}
               className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-400 resize-none font-mono"
@@ -796,7 +790,6 @@ export default function QuickAddPage() {
             />
           </div>
 
-          {/* 多張圖片管理與上架區塊 */}
           <div className="space-y-2.5">
             <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
               <ImageIcon className="w-3.5 h-3.5 text-emerald-400" /> 商品照片管理 (可新增多張)
@@ -1006,7 +999,6 @@ export default function QuickAddPage() {
         </div>
       )}
 
-      {/* 編輯草稿 Modal */}
       {editingDraft && (
         <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 z-50">
           <form onSubmit={handleUpdateDraft} className="bg-slate-900 border border-slate-800 rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
@@ -1078,7 +1070,6 @@ export default function QuickAddPage() {
                 />
               </div>
 
-              {/* 草稿編輯中的多圖管理區塊 */}
               <div className="space-y-2">
                 <label className="text-xs font-bold text-slate-300">商品照片管理 (可新增多張)</label>
                 

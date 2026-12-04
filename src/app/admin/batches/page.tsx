@@ -9,7 +9,7 @@ interface Batch {
   id: string
   name: string
   status?: 'active' | 'ended'
-  created_at: string
+  created_at?: string
 }
 
 interface ProductItem {
@@ -56,13 +56,25 @@ export default function AdminBatchesPage() {
       const { data, error } = await supabase
         .from('batches')
         .select('*')
-        .order('created_at', { ascending: false })
 
-      if (error) throw error
-      if (data) setBatches(data)
-    } catch (err) {
-      console.error(err)
-      alert('載入批次失敗')
+      if (error) {
+        console.error('Supabase 讀取錯誤:', error.message, error.details, error.hint)
+        throw new Error(error.message || '資料庫讀取失敗')
+      }
+
+      if (data) {
+        // 若資料表有 created_at 則依建立時間新到舊排序，否則維持原順序
+        const sorted = [...data].sort((a, b) => {
+          if (a.created_at && b.created_at) {
+            return new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+          }
+          return 0
+        })
+        setBatches(sorted)
+      }
+    } catch (err: any) {
+      console.error('載入批次異常:', err?.message || err)
+      alert(`載入批次失敗：${err?.message || '請檢查 Supabase 連線或 RLS 權限設定'}`)
     } finally {
       setLoading(false)
     }
@@ -89,9 +101,9 @@ export default function AdminBatchesPage() {
         setSuccessMsg('🎉 成功建立新批次！')
         setTimeout(() => setSuccessMsg(''), 3000)
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error(err)
-      alert('建立批次失敗')
+      alert(`建立批次失敗：${err?.message || '未知錯誤'}`)
     }
   }
 
@@ -162,9 +174,9 @@ export default function AdminBatchesPage() {
       setBatches(batches.map(b => b.id === batchId ? { ...b, status: 'ended' } : b))
       setSuccessMsg(`🏁 批次「${batchName}」已結束，相關商品已全數下架！`)
       setTimeout(() => setSuccessMsg(''), 4000)
-    } catch (err) {
+    } catch (err: any) {
       console.error(err)
-      alert('結束批次失敗')
+      alert(`結束批次失敗：${err?.message || '未知錯誤'}`)
     }
   }
 
@@ -192,9 +204,9 @@ export default function AdminBatchesPage() {
       setBatches(batches.map(b => b.id === batchId ? { ...b, status: 'active' } : b))
       setSuccessMsg(`🚀 批次「${batchName}」已重新啟用，相關商品已全數恢復上架！`)
       setTimeout(() => setSuccessMsg(''), 4000)
-    } catch (err) {
+    } catch (err: any) {
       console.error(err)
-      alert('重新啟用失敗')
+      alert(`重新啟用失敗：${err?.message || '未知錯誤'}`)
     }
   }
 
@@ -207,7 +219,6 @@ export default function AdminBatchesPage() {
         .from('products')
         .select('*')
         .or(`batch_id.eq.${batch.id},batch_name.eq.${batch.name}`)
-        .order('created_at', { ascending: false })
 
       setBatchProducts(prodData || [])
 
@@ -215,7 +226,6 @@ export default function AdminBatchesPage() {
         .from('orders')
         .select('*')
         .or(`batch_id.eq.${batch.id},note.ilike.%${batch.name}%`)
-        .order('created_at', { ascending: false })
 
       setBatchOrders(orderData || [])
     } catch (err) {
@@ -286,7 +296,7 @@ export default function AdminBatchesPage() {
           key: groupKey,
           line_name: lineName,
           order_ids: [ord.id],
-          latest_time: ord.created_at,
+          latest_time: ord.created_at || new Date().toISOString(),
           total_amount: 0,
           pay_status: ord.pay_status || 'unpaid',
           status: ord.status || 'pending_buy',
@@ -418,9 +428,11 @@ export default function AdminBatchesPage() {
                       <span className="text-[10px] bg-slate-800 text-slate-400 px-2 py-0.5 rounded-md border border-slate-700">已結束</span>
                     )}
                   </div>
-                  <div className="text-[10px] text-slate-500 flex items-center gap-1">
-                    <Calendar className="w-3 h-3" /> 建立時間：{new Date(b.created_at).toLocaleString()}
-                  </div>
+                  {b.created_at && (
+                    <div className="text-[10px] text-slate-500 flex items-center gap-1">
+                      <Calendar className="w-3 h-3" /> 建立時間：{new Date(b.created_at).toLocaleString()}
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2">
@@ -570,7 +582,6 @@ export default function AdminBatchesPage() {
                           <div className="space-y-1">
                             <div className="text-sm font-bold text-white">{p.name}</div>
                             <div className="flex items-center gap-2 text-xs flex-wrap">
-                              {/* 🟢 售價與成本同步顯示 */}
                               <span className="text-emerald-400 font-mono font-bold">NT$ {p.price}</span>
                               <span className="text-slate-400 font-mono text-[11px]">/ 成本 NT$ {p.cost ?? 0}</span>
                               <span className="text-slate-400">｜</span>
@@ -631,7 +642,7 @@ export default function AdminBatchesPage() {
                               <div key={iIdx} className="flex justify-between items-center text-slate-300 text-xs">
                                 <div className="flex items-center gap-2">
                                   <span className={`font-medium ${isFailed ? 'line-through text-slate-500' : ''}`}>
-                                    • {it.name} {it.selectedVariant ? `(${it.selectedVariant})` : ''} × {it.quantity || 1}
+                                    {it.name} {it.selectedVariant ? `(${it.selectedVariant})` : ''} × {it.quantity || 1}
                                   </span>
                                   {isBought && <span className="bg-emerald-500/20 text-emerald-400 text-[10px] px-1.5 py-0.2 rounded font-bold">✓ 買到</span>}
                                   {isFailed && <span className="bg-rose-500/20 text-rose-400 text-[10px] px-1.5 py-0.2 rounded font-bold">✕ 缺貨</span>}

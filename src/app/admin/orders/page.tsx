@@ -301,7 +301,9 @@ export default function AdminOrdersPage() {
     let itemsText = ''
     g.items.forEach((it, idx) => {
       const isFailed = it.status === 'failed'
-      itemsText += `${idx + 1}. ${it.name} ${it.selectedVariant ? `(${it.selectedVariant})` : ''} × ${it.quantity} = ${isFailed ? '【✕ 缺貨未買到】' : `NT$ ${(it.price * it.quantity).toLocaleString()}`}\n`
+      const itemQty = it.quantity || 1
+      const itemPrice = it.price || 0
+      itemsText += `${idx + 1}. ${it.name} ${it.selectedVariant ? `(${it.selectedVariant})` : ''} × ${itemQty} = ${isFailed ? '【✕ 缺貨未買到】' : `NT$ ${(itemPrice * itemQty).toLocaleString()}`}\n`
     })
 
     const textToCopy = `【一条魚代購・採買完成與匯款通知】
@@ -332,7 +334,11 @@ ${g.discount_amount > 0 ? `優惠券 (${g.coupon_code}) 折抵：-NT$ ${g.discou
 
     const itemsHtml = g.items
       .filter(i => i.status !== 'failed')
-      .map(i => `<li>${i.name} ${i.selectedVariant ? `(${i.selectedVariant})` : ''} × ${i.quantity} ＝ NT$ ${(i.price * i.quantity).toLocaleString()}</li>`)
+      .map(i => {
+        const itemQty = i.quantity || 1
+        const itemPrice = i.price || 0
+        return `<li>${i.name} ${i.selectedVariant ? `(${i.selectedVariant})` : ''} × ${itemQty} ＝ NT$ ${(itemPrice * itemQty).toLocaleString()}</li>`
+      })
       .join('')
 
     printWindow.document.write(`
@@ -390,11 +396,9 @@ ${g.discount_amount > 0 ? `優惠券 (${g.coupon_code}) 折抵：-NT$ ${g.discou
     printWindow.document.close()
   }
 
-  // 🟢 確認入帳並發送 LINE 通知
   const handleConfirmPaid = async (orderIds: string[]) => {
     const { error } = await supabase.from('orders').update({ pay_status: 'paid' }).in('id', orderIds)
     if (!error) {
-      // 尋找對應的訂單群組以發送通知
       const targetGroup = groupList.find(g => g.order_ids.some(id => orderIds.includes(id)))
       if (targetGroup) {
         try {
@@ -422,7 +426,6 @@ ${g.discount_amount > 0 ? `優惠券 (${g.coupon_code}) 折抵：-NT$ ${g.discou
     if (!error) fetchData()
   }
 
-  // 🟢 標記已出貨並發送 LINE 通知
   const handleMarkAsShipped = async (orderIds: string[]) => {
     const { error } = await supabase.from('orders').update({ status: 'shipped', pay_status: 'paid' }).in('id', orderIds)
     if (!error) {
@@ -639,7 +642,7 @@ ${g.discount_amount > 0 ? `優惠券 (${g.coupon_code}) 折抵：-NT$ ${g.discou
                     <div className="text-right pl-3 border-l border-slate-800 space-y-0.5 font-mono">
                       <div className="text-[11px] text-slate-400">
                         小計 NT$ {g.items_subtotal.toLocaleString()} + 運費 <span className="text-amber-400">{g.shipping_fee === 0 ? '免運' : `NT$ ${g.shipping_fee}`}</span>
-                        {g.pay_status !== 'unpaid' && g.discount_amount > 0 && <span className="text-rose-400"> - 優惠 NT$ {g.discount_amount}</span>}
+                        {g.pay_status !== 'unpaid' && g.discount_amount > 0 && <span className="text-rose-400"> 優惠 NT$ {g.discount_amount}</span>}
                       </div>
                       <div>
                         <span className="text-xs text-slate-300 font-bold">應收：</span>
@@ -659,14 +662,15 @@ ${g.discount_amount > 0 ? `優惠券 (${g.coupon_code}) 折抵：-NT$ ${g.discou
                     {g.items.map((it, idx) => {
                       const isFailed = it.status === 'failed'
                       const isBought = it.status === 'bought'
+                      const itemQty = it.quantity || 1
                       const itemPrice = it.price || 0
                       const itemCost = it.cost || 0
-                      const itemProfit = (itemPrice - itemCost) * (it.quantity || 1)
+                      const itemProfit = (itemPrice - itemCost) * itemQty
 
                       return (
                         <div key={idx} className={`p-3.5 rounded-2xl border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs md:text-sm ${isFailed ? 'bg-slate-950/40 border-slate-800/40 opacity-50' : 'bg-slate-950 border-slate-800/80'}`}>
                           <div className="flex items-center gap-2.5 flex-wrap">
-                            <span className={`font-medium ${isFailed ? 'line-through text-slate-400' : 'text-slate-100'}`}>{it.name}</span>
+                            <span className={`font-medium ${isFailed ? 'line-through text-slate-400' : 'text-slate-100'}`}>{it.name} × {itemQty}</span>
                             {it.selectedVariant && <span className="bg-slate-900 border border-slate-700 text-emerald-400 text-xs px-2 py-0.5 rounded">規格: {it.selectedVariant}</span>}
                             {isBought && <span className="bg-emerald-500/20 text-emerald-400 text-xs px-2 py-0.5 rounded font-bold">✓ 已買到</span>}
                             {isFailed && <span className="bg-rose-500/20 text-rose-400 text-xs px-2 py-0.5 rounded font-bold">✕ 缺貨</span>}
