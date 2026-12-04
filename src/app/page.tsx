@@ -980,7 +980,7 @@ function StoreContent() {
         <header className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-[#EAE3D9] pb-5">
           <div>
             <h1 className="text-2xl md:text-3xl font-black tracking-tight text-[#4A3B32] flex items-center gap-2">
-              一条魚選物所
+              一條魚選物所
             </h1>
             <p className="text-xs md:text-sm text-[#8C7D70] mt-1 flex items-center gap-1.5 font-medium">
               <Truck className="w-4 h-4 text-[#A67649]" /> 海外代購與嚴選好物團購
