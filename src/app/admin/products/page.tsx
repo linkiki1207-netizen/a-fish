@@ -2,11 +2,15 @@
 
 import React, { useEffect, useState, useRef } from 'react'
 import { supabase } from '@/lib/supabase'
-import { useRouter } from 'next/navigation'
-import { Package, Trash2, Tag, Layers, Search, AlertCircle, Edit3, X, Check, DollarSign, Image as ImageIcon, FileText, Eye, EyeOff, Upload, Globe, Box, Flame, Snowflake, Clock, Plus } from 'lucide-react'
+import { Package, Trash2, Layers, Edit3, X, Check, Eye, EyeOff, Upload, Plus, AlertCircle } from 'lucide-react'
+
+interface EditVariantRow {
+  name: string
+  price: string
+  cost: string
+}
 
 export default function AdminProductsPage() {
-  const router = useRouter()
   const [products, setProducts] = useState<any[]>([])
   const [batches, setBatches] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
@@ -15,22 +19,19 @@ export default function AdminProductsPage() {
   const [activeSubTab, setActiveSubTab] = useState<string>('ALL')
   const [selectedBatchFilter, setSelectedBatchFilter] = useState<string>('ALL')
 
-  // 編輯商品的 Modal 狀態
   const [editingProduct, setEditingProduct] = useState<any | null>(null)
   const [editName, setEditName] = useState('')
   const [editPrice, setEditPrice] = useState('')
   const [editCost, setEditCost] = useState('')
   const [editStock, setEditStock] = useState('')
-  const [editVariants, setEditVariants] = useState('')
+  const [editVariantRows, setEditVariantRows] = useState<EditVariantRow[]>([])
   const [editDescription, setEditDescription] = useState('')
   
-  // 多圖編輯狀態
   const [editImageUrls, setEditImageUrls] = useState<string[]>([])
   const [newImageUrlInput, setNewImageUrlInput] = useState('')
   const [uploadingImage, setUploadingImage] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
-  // 編輯時的分類與批次狀態
   const [editMainCategory, setEditMainCategory] = useState<'overseas' | 'selected'>('overseas')
   const [editSubCategory, setEditSubCategory] = useState<string>('limited')
   const [editBatchId, setEditBatchId] = useState('')
@@ -134,13 +135,42 @@ export default function AdminProductsPage() {
     }
   }
 
+  const parseVariantsToRows = (rawVariants: any, fallbackPrice: any, fallbackCost: any): EditVariantRow[] => {
+    let list: any[] = []
+    if (Array.isArray(rawVariants)) {
+      list = rawVariants
+    } else if (typeof rawVariants === 'string' && rawVariants.trim()) {
+      list = rawVariants.split('\n').map(s => s.trim()).filter(Boolean)
+    }
+
+    const filtered = list.filter((v) => {
+      const n = typeof v === 'string' ? v : v?.name
+      return Boolean(n && n !== '單一規格')
+    })
+
+    return filtered.map((v) => {
+      if (typeof v === 'string') {
+        return {
+          name: v,
+          price: fallbackPrice !== undefined && fallbackPrice !== null ? String(fallbackPrice) : '',
+          cost: fallbackCost !== undefined && fallbackCost !== null ? String(fallbackCost) : ''
+        }
+      }
+      return {
+        name: v.name || '',
+        price: v.price !== undefined && v.price !== null && String(v.price) !== '' ? String(v.price) : String(fallbackPrice || ''),
+        cost: v.cost !== undefined && v.cost !== null && String(v.cost) !== '' ? String(v.cost) : String(fallbackCost || '')
+      }
+    })
+  }
+
   const handleOpenEditModal = (p: any) => {
     setEditingProduct(p)
     setEditName(p.name || '')
-    setEditPrice(String(p.price || 0))
-    setEditCost(String(p.cost || 0))
+    setEditPrice(String(p.price ?? 0))
+    setEditCost(String(p.cost ?? 0))
     setEditStock(String(p.stock || 9999))
-    setEditVariants(Array.isArray(p.variants) ? p.variants.join('\n') : (p.variants || ''))
+    setEditVariantRows(parseVariantsToRows(p.variants, p.price, p.cost))
     setEditDescription(p.description || '')
     
     let imgs: string[] = []
@@ -157,6 +187,23 @@ export default function AdminProductsPage() {
     setEditMainCategory(mCat)
     setEditSubCategory(sCat)
     setEditBatchId(p.batch_id || (batches.length > 0 ? batches[0].id : ''))
+  }
+
+  const addEditVariantRow = () => {
+    setEditVariantRows([
+      ...editVariantRows,
+      { name: '', price: editPrice || '', cost: editCost || '' }
+    ])
+  }
+
+  const updateEditVariantRow = (index: number, field: keyof EditVariantRow, value: string) => {
+    const next = [...editVariantRows]
+    next[index] = { ...next[index], [field]: value }
+    setEditVariantRows(next)
+  }
+
+  const removeEditVariantRow = (index: number) => {
+    setEditVariantRows(editVariantRows.filter((_, i) => i !== index))
   }
 
   const handleAddImageUrl = () => {
@@ -217,23 +264,36 @@ export default function AdminProductsPage() {
     setUpdating(true)
     try {
       const selectedBatch = batches.find(b => b.id === editBatchId)
-      let targetBatchName = selectedBatch ? selectedBatch.name : (
+      const targetBatchName = selectedBatch ? selectedBatch.name : (
         editMainCategory === 'selected' 
           ? (editSubCategory === 'ambient' ? '常溫好物' : editSubCategory === 'refrigerated' ? '冷藏好物' : '冷凍好物')
           : (editSubCategory === 'international' ? '各國連線' : '限時下單')
       )
-      let targetBatchId = selectedBatch ? selectedBatch.id : null
+      const targetBatchId = selectedBatch ? selectedBatch.id : null
 
-      const variantsArray = editVariants
-        ? editVariants.split('\n').map(v => v.trim()).filter(Boolean)
-        : ['單一規格']
+      const validRows = editVariantRows.filter(r => r.name.trim() !== '')
+      const firstValid = validRows[0]
+      const basePrice = editPrice.trim() !== ''
+        ? Number(editPrice)
+        : (firstValid && firstValid.price.trim() !== '' ? Number(firstValid.price) : 0)
+      const baseCost = editCost.trim() !== ''
+        ? Number(editCost)
+        : (firstValid && firstValid.cost.trim() !== '' ? Number(firstValid.cost) : 0)
+
+      const variantsPayload = validRows.length > 0
+        ? validRows.map(r => ({
+            name: r.name.trim(),
+            price: r.price.trim() !== '' ? Number(r.price) : basePrice,
+            cost: r.cost.trim() !== '' ? Number(r.cost) : baseCost
+          }))
+        : [{ name: '單一規格', price: basePrice, cost: baseCost }]
 
       const updatedData = {
         name: editName.trim(),
-        price: Number(editPrice) || 0,
-        cost: Number(editCost) || 0,
+        price: basePrice,
+        cost: baseCost,
         stock: 9999,
-        variants: variantsArray,
+        variants: variantsPayload,
         description: editDescription.trim() || null,
         image_urls: editImageUrls,
         image_url: editImageUrls.length > 0 ? editImageUrls[0] : null,
@@ -285,10 +345,19 @@ export default function AdminProductsPage() {
     return true
   })
 
-  const getVariantsArray = (variants: any): string[] => {
-    if (Array.isArray(variants)) return variants.map(v => String(v))
-    if (typeof variants === 'string') return variants.split('\n').map(v => v.trim()).filter(Boolean)
-    return []
+  const getVariantDisplayLabels = (product: any): string[] => {
+    const raw = product.variants
+    if (!Array.isArray(raw) || raw.length === 0) return []
+    return raw
+      .map((v) => {
+        if (typeof v === 'string') return v
+        if (!v?.name || v.name === '單一規格') return null
+        if (v.price !== undefined && v.price !== null && String(v.price) !== '') {
+          return `${v.name} (NT$${Number(v.price).toLocaleString()})`
+        }
+        return v.name
+      })
+      .filter(Boolean) as string[]
   }
 
   const getProductImages = (p: any): string[] => {
@@ -317,7 +386,6 @@ export default function AdminProductsPage() {
         </div>
       )}
 
-      {/* 主分類按鈕 */}
       <div className="grid grid-cols-3 gap-3">
         <button
           onClick={() => { setActiveMainTab('all'); setActiveSubTab('ALL'); setSelectedBatchFilter('ALL'); }}
@@ -354,7 +422,6 @@ export default function AdminProductsPage() {
         </button>
       </div>
 
-      {/* 第二層子分類導覽列 */}
       {activeMainTab === 'overseas' && (
         <div className="flex gap-2 bg-slate-900 p-2 rounded-2xl border border-slate-800">
           <button
@@ -405,7 +472,6 @@ export default function AdminProductsPage() {
         </div>
       )}
 
-      {/* 批次篩選列 */}
       {activeMainTab === 'overseas' && activeSubTab === 'international' && (
         <div className="bg-slate-900 border border-slate-800 p-4 rounded-2xl space-y-2">
           <div className="text-xs font-bold text-emerald-400 flex items-center gap-1.5">
@@ -453,7 +519,7 @@ export default function AdminProductsPage() {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filteredProducts.map((p) => {
-            const variantList = getVariantsArray(p.variants)
+            const variantLabels = getVariantDisplayLabels(p)
             const productName = typeof p.name === 'string' ? p.name : String(p?.name || '未命名商品')
             const isActive = p.is_active !== false
             const images = getProductImages(p)
@@ -504,11 +570,11 @@ export default function AdminProductsPage() {
                     </div>
                   </div>
 
-                  {variantList.length > 0 && (
+                  {variantLabels.length > 0 && (
                     <div className="flex flex-wrap gap-1.5 pt-1">
-                      {variantList.map((v, idx) => (
-                        <span key={idx} className="text-[10px] bg-slate-950 border border-slate-800 text-slate-300 px-2.5 py-1 rounded-md">
-                          {v}
+                      {variantLabels.map((label, idx) => (
+                        <span key={idx} className="text-[10px] bg-slate-950 border border-slate-800 text-slate-300 px-2.5 py-1 rounded-md font-mono">
+                          {label}
                         </span>
                       ))}
                     </div>
@@ -549,14 +615,13 @@ export default function AdminProductsPage() {
         </div>
       )}
 
-      {/* 編輯商品 Modal */}
       {editingProduct && (
         <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 z-50">
           <form onSubmit={handleUpdateProduct} className="bg-slate-900 border border-slate-800 rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h3 className="text-base font-bold text-white flex items-center gap-2">
                 <Edit3 className="w-4 h-4 text-emerald-400" />
-                編輯商品資料與成本
+                編輯商品資料、規格價格與成本
               </h3>
               <button type="button" onClick={() => setEditingProduct(null)} className="text-slate-400 hover:text-slate-200 cursor-pointer">
                 <X className="w-5 h-5" />
@@ -644,7 +709,6 @@ export default function AdminProductsPage() {
                 )}
               </div>
 
-              {/* 🌟 3. 批次選擇與建立（已自動過濾掉已結束的批次） */}
               <div className="space-y-2 p-3.5 bg-slate-950 border border-slate-800 rounded-2xl">
                 <div className="flex justify-between items-center">
                   <label className="text-xs font-bold text-emerald-400 flex items-center gap-1.5">
@@ -706,7 +770,7 @@ export default function AdminProductsPage() {
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-slate-300">售價 (NT$)</label>
+                  <label className="text-xs font-bold text-slate-300">預設售價 (NT$)</label>
                   <input
                     type="number"
                     required
@@ -716,7 +780,7 @@ export default function AdminProductsPage() {
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-emerald-400">成本 (NT$)</label>
+                  <label className="text-xs font-bold text-emerald-400">預設成本 (NT$)</label>
                   <input
                     type="number"
                     required
@@ -727,17 +791,50 @@ export default function AdminProductsPage() {
                 </div>
               </div>
 
-              <div className="space-y-1.5">
+              <div className="space-y-2 p-3 bg-slate-950 border border-slate-800 rounded-2xl">
                 <div className="flex justify-between items-center">
-                  <label className="text-xs font-bold text-slate-300">商品規格 (每行輸入一個規格)</label>
-                  <span className="text-[10px] text-slate-400">換行即代表不同規格項目</span>
+                  <label className="text-xs font-bold text-slate-200">多規格與各自價格</label>
+                  <button
+                    type="button"
+                    onClick={addEditVariantRow}
+                    className="px-2.5 py-1 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" /> 新增規格
+                  </button>
                 </div>
-                <textarea
-                  rows={3}
-                  value={editVariants}
-                  onChange={(e) => setEditVariants(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-400 resize-none font-mono"
-                />
+
+                {editVariantRows.map((row, idx) => (
+                  <div key={idx} className="grid grid-cols-12 gap-1.5 items-center bg-slate-900 p-1.5 rounded-xl border border-slate-800">
+                    <input
+                      type="text"
+                      placeholder="規格（例：10入）"
+                      value={row.name}
+                      onChange={(e) => updateEditVariantRow(idx, 'name', e.target.value)}
+                      className="col-span-5 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs text-slate-200"
+                    />
+                    <input
+                      type="number"
+                      placeholder="售價"
+                      value={row.price}
+                      onChange={(e) => updateEditVariantRow(idx, 'price', e.target.value)}
+                      className="col-span-3 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs text-emerald-400 font-mono"
+                    />
+                    <input
+                      type="number"
+                      placeholder="成本"
+                      value={row.cost}
+                      onChange={(e) => updateEditVariantRow(idx, 'cost', e.target.value)}
+                      className="col-span-3 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs text-slate-300 font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => removeEditVariantRow(idx)}
+                      className="col-span-1 text-slate-500 hover:text-rose-400 flex items-center justify-center cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
               </div>
 
               <div className="space-y-1.5">

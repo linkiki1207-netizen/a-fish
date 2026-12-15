@@ -10,6 +10,8 @@ import {
 
 interface ProductVariant {
   name: string
+  price?: number
+  cost?: number
 }
 
 interface Product {
@@ -18,6 +20,7 @@ interface Product {
   batch_name?: string
   name: string
   price: number
+  cost?: number
   stock?: number
   image_url?: string | null
   image_urls?: string[] | null
@@ -405,14 +408,41 @@ function StoreContent() {
 
   const isSoldOut = (p: Product) => p.status === 'sold_out' || p.status === 'SOLDOUT' || p.stock === 0
 
-  const extractVariants = (product: Product): string[] => {
+  // 🌟 統一解析規格物件（包含規格名稱與專屬價格）
+  const extractVariantObjects = (product: Product): ProductVariant[] => {
     if (Array.isArray(product.variants) && product.variants.length > 0) {
-      return product.variants.map((v) => (typeof v === 'string' ? v : v.name)).filter(Boolean)
+      return product.variants
+        .map((v) => {
+          if (typeof v === 'string') return { name: v }
+          return {
+            name: v.name,
+            price: v.price !== undefined && v.price !== null && String(v.price) !== '' ? Number(v.price) : undefined,
+            cost: v.cost !== undefined && v.cost !== null && String(v.cost) !== '' ? Number(v.cost) : undefined
+          }
+        })
+        .filter(v => Boolean(v.name))
     }
     if (product.spec && !product.spec.includes('_ITEM')) {
-      return product.spec.split(/[,，]/).map((s) => s.trim()).filter(Boolean)
+      return product.spec
+        .split(/[,，]/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((name) => ({ name }))
     }
     return []
+  }
+
+  // 🌟 根據當前選中的規格，動態計算顯示與結帳售價
+  const getEffectivePrice = (product: Product, variantName?: string): number => {
+    const variantObjs = extractVariantObjects(product)
+    if (variantObjs.length === 0) return product.price
+
+    const targetName = variantName || selectedVariants[product.id] || variantObjs[0].name
+    const matched = variantObjs.find(v => v.name === targetName)
+    if (matched && matched.price !== undefined && !isNaN(matched.price)) {
+      return matched.price
+    }
+    return product.price
   }
 
   const getProductImages = (p: Product): string[] => {
@@ -467,8 +497,9 @@ function StoreContent() {
       return
     }
 
-    const variants = extractVariants(product)
-    const selectedVariant = selectedVariants[product.id] || (variants.length > 0 ? variants[0] : '')
+    const variantObjs = extractVariantObjects(product)
+    const selectedVariant = selectedVariants[product.id] || (variantObjs.length > 0 ? variantObjs[0].name : '')
+    const effectivePrice = getEffectivePrice(product, selectedVariant)
     const isLive = getProductSubCategory(product) === 'limited'
     const batch = batches.find((b) => b.id === product.batch_id)
     const images = getProductImages(product)
@@ -505,13 +536,13 @@ function StoreContent() {
 
       if (existing && existing.length > 0) {
         const target = existing[0]
-        await supabase.from('cart_items').update({ quantity: target.quantity + 1 }).eq('id', target.id)
+        await supabase.from('cart_items').update({ quantity: target.quantity + 1, price: effectivePrice }).eq('id', target.id)
       } else {
         await supabase.from('cart_items').insert([{
           user_id: lineUser.userId,
           product_id: product.id,
           product_name: product.name,
-          price: product.price,
+          price: effectivePrice,
           quantity: 1,
           selected_variant: selectedVariant || null,
           image_url: imgUrlVal,
@@ -526,7 +557,7 @@ function StoreContent() {
     }
 
     setActiveDetailProduct(null)
-    setAddedItemModal({ name: product.name, variant: selectedVariant, price: product.price, isLive })
+    setAddedItemModal({ name: product.name, variant: selectedVariant, price: effectivePrice, isLive })
   }
 
   const updateQuantity = async (cartItemId: string, delta: number) => {
@@ -602,6 +633,7 @@ function StoreContent() {
             )
             if (foundIndex > -1) {
               existingItems[foundIndex].quantity = (existingItems[foundIndex].quantity || 1) + newItem.quantity
+              existingItems[foundIndex].price = newItem.price
             } else {
               existingItems.push({
                 id: newItem.productId,
@@ -980,7 +1012,7 @@ function StoreContent() {
         <header className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-[#EAE3D9] pb-5">
           <div>
             <h1 className="text-2xl md:text-3xl font-black tracking-tight text-[#4A3B32] flex items-center gap-2">
-              一條魚選物所
+              一条魚選物所
             </h1>
             <p className="text-xs md:text-sm text-[#8C7D70] mt-1 flex items-center gap-1.5 font-medium">
               <Truck className="w-4 h-4 text-[#A67649]" /> 海外代購與嚴選好物團購
@@ -1160,8 +1192,9 @@ function StoreContent() {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
             {displayedProducts.map((product) => {
               const isLive = getProductSubCategory(product) === 'limited'
-              const variants = extractVariants(product)
-              const currentSelected = selectedVariants[product.id] || (variants.length > 0 ? variants[0] : '')
+              const variantObjs = extractVariantObjects(product)
+              const currentSelected = selectedVariants[product.id] || (variantObjs.length > 0 ? variantObjs[0].name : '')
+              const displayPrice = getEffectivePrice(product, currentSelected)
               const images = getProductImages(product)
 
               return (
@@ -1200,24 +1233,24 @@ function StoreContent() {
                   </div>
 
                   <div>
-                    {variants.length > 0 && (
+                    {variantObjs.length > 0 && (
                       <div className="mt-3">
                         <span className="text-xs text-[#7A6B5D] block mb-2 font-medium">選擇規格：</span>
                         <div className="flex flex-wrap gap-2">
-                          {variants.map((v) => {
-                            const isSelected = currentSelected === v
+                          {variantObjs.map((v) => {
+                            const isSelected = currentSelected === v.name
                             return (
                               <button
-                                key={v}
+                                key={v.name}
                                 type="button"
-                                onClick={() => setSelectedVariants((prev) => ({ ...prev, [product.id]: v }))}
+                                onClick={() => setSelectedVariants((prev) => ({ ...prev, [product.id]: v.name }))}
                                 className={`px-3 py-1.5 rounded-xl text-xs md:text-sm font-medium border transition cursor-pointer ${
                                   isSelected
                                     ? 'bg-[#F5EFE8] border-[#8C6239] text-[#8C6239] font-bold'
                                     : 'bg-[#FAF8F5] border-[#EAE3D9] text-[#7A6B5D] hover:text-[#3E362E] hover:border-[#D5C7B8]'
                                 }`}
                               >
-                                {isSelected ? '✓ ' : ''}{v}
+                                {isSelected ? '✓ ' : ''}{v.name}
                               </button>
                             )
                           })}
@@ -1229,7 +1262,7 @@ function StoreContent() {
                   <div className="pt-3.5 border-t border-[#F0EAE1] flex items-center justify-between">
                     <div>
                       <div className="text-xs text-[#9E8E7E] font-medium">售價</div>
-                      <div className="text-[#5A7D6C] font-black text-xl font-mono">NT$ {product.price?.toLocaleString()}</div>
+                      <div className="text-[#5A7D6C] font-black text-xl font-mono">NT$ {displayPrice?.toLocaleString()}</div>
                     </div>
                     <button
                       type="button"
@@ -1287,16 +1320,18 @@ function StoreContent() {
             })()}
             <div className="space-y-3">
               <h2 className="text-xl font-bold text-[#3E362E]">{activeDetailProduct.name}</h2>
-              <div className="text-[#5A7D6C] font-mono font-black text-2xl">NT$ {activeDetailProduct.price?.toLocaleString()}</div>
-              {extractVariants(activeDetailProduct).length > 0 && (
+              <div className="text-[#5A7D6C] font-mono font-black text-2xl">
+                NT$ {getEffectivePrice(activeDetailProduct)?.toLocaleString()}
+              </div>
+              {extractVariantObjects(activeDetailProduct).length > 0 && (
                 <div className="space-y-1.5 pt-2">
                   <span className="text-xs text-[#7A6B5D] block font-medium">選擇規格：</span>
                   <div className="flex flex-wrap gap-2">
-                    {extractVariants(activeDetailProduct).map((v) => {
-                      const isSelected = (selectedVariants[activeDetailProduct.id] || extractVariants(activeDetailProduct)[0]) === v
+                    {extractVariantObjects(activeDetailProduct).map((v) => {
+                      const isSelected = (selectedVariants[activeDetailProduct.id] || extractVariantObjects(activeDetailProduct)[0].name) === v.name
                       return (
-                        <button key={v} type="button" onClick={() => setSelectedVariants((prev) => ({ ...prev, [activeDetailProduct.id]: v }))} className={`px-3.5 py-2 rounded-xl text-xs md:text-sm font-medium border transition cursor-pointer ${isSelected ? 'bg-[#F5EFE8] border-[#8C6239] text-[#8C6239] font-bold' : 'bg-[#FAF8F5] border-[#EAE3D9] text-[#7A6B5D] hover:text-[#3E362E]'}`}>
-                          {isSelected ? '✓ ' : ''}{v}
+                        <button key={v.name} type="button" onClick={() => setSelectedVariants((prev) => ({ ...prev, [activeDetailProduct.id]: v.name }))} className={`px-3.5 py-2 rounded-xl text-xs md:text-sm font-medium border transition cursor-pointer ${isSelected ? 'bg-[#F5EFE8] border-[#8C6239] text-[#8C6239] font-bold' : 'bg-[#FAF8F5] border-[#EAE3D9] text-[#7A6B5D] hover:text-[#3E362E]'}`}>
+                          {isSelected ? '✓ ' : ''}{v.name}
                         </button>
                       )
                     })}
@@ -1317,6 +1352,7 @@ function StoreContent() {
         </div>
       )}
 
+      {/* 其餘彈窗（放大圖片、登入、會員中心、我的訂單、結帳回報、加入提示、購物車）維持不變 */}
       {zoomImageSrc && (
         <div className="fixed inset-0 bg-[#3E362E]/90 flex items-center justify-center p-4 z-[60]" onClick={() => setZoomImageSrc(null)}>
           <button onClick={() => setZoomImageSrc(null)} className="absolute top-5 right-5 text-[#3E362E] bg-white hover:bg-[#FAF8F5] p-2.5 rounded-full shadow-lg cursor-pointer z-10"><X className="w-6 h-6" /></button>
@@ -1348,7 +1384,6 @@ function StoreContent() {
       {memberModalOpen && lineUser && (
         <div className="fixed inset-0 bg-[#3E362E]/50 backdrop-blur-sm flex items-center justify-center p-4 z-50">
           <div className="bg-white border border-[#EAE3D9] rounded-3xl max-w-lg w-full p-6 space-y-5 shadow-2xl max-h-[90vh] overflow-y-auto">
-             
             <div className="flex items-center justify-between border-b border-[#F0EAE1] pb-4">
               <div className="flex items-center gap-3.5">
                 {lineUser.pictureUrl ? (
@@ -1481,7 +1516,6 @@ function StoreContent() {
                 </a>
               </div>
             )}
-
           </div>
         </div>
       )}
@@ -1490,7 +1524,6 @@ function StoreContent() {
       {ordersModalOpen && lineUser && (
         <div className="fixed inset-0 bg-[#3E362E]/50 backdrop-blur-sm flex items-center justify-center p-4 z-50">
           <div className="bg-white border border-[#EAE3D9] rounded-3xl max-w-lg w-full p-6 space-y-5 shadow-2xl max-h-[90vh] overflow-y-auto">
-             
             <div className="flex items-center justify-between border-b border-[#F0EAE1] pb-4">
               <div className="flex items-center gap-3">
                 <Package className="w-6 h-6 text-[#8C6239]" />
@@ -1612,7 +1645,6 @@ function StoreContent() {
                 })
               )}
             </div>
-
           </div>
         </div>
       )}
@@ -1704,7 +1736,7 @@ function StoreContent() {
         </div>
       )}
 
-      {/* 購物車側邊/居中 Modal */}
+      {/* 購物車 Modal */}
       {isCartOpen && (
         <div className="fixed inset-0 bg-[#3E362E]/50 backdrop-blur-sm flex items-center justify-center p-4 z-50">
           <div className="bg-white border border-[#EAE3D9] rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
@@ -1779,7 +1811,7 @@ function StoreContent() {
           </div>
         </div>
       )}
-  </div>
+    </div>
   )
 }
 
