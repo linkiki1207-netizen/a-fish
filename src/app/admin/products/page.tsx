@@ -1,613 +1,583 @@
 'use client'
 
-import React, { useEffect, useState, useRef } from 'react'
+import React, { useEffect, useState } from 'react'
 import { supabase } from '@/lib/supabase'
-import { Package, Trash2, Layers, Edit3, X, Check, Eye, EyeOff, Upload, Plus, AlertCircle } from 'lucide-react'
+import {
+  Package,
+  Search,
+  Edit3,
+  Trash2,
+  Eye,
+  EyeOff,
+  Plus,
+  X,
+  Upload,
+  Check
+} from 'lucide-react'
 
-interface EditVariantRow {
+interface EditableVariant {
   name: string
   price: string
   cost: string
 }
 
-export default function AdminProductsPage() {
-  const [products, setProducts] = useState<any[]>([])
-  const [batches, setBatches] = useState<any[]>([])
-  const [loading, setLoading] = useState(true)
-  
-  const [activeMainTab, setActiveMainTab] = useState<'all' | 'overseas' | 'selected'>('all')
-  const [activeSubTab, setActiveSubTab] = useState<string>('ALL')
-  const [selectedBatchFilter, setSelectedBatchFilter] = useState<string>('ALL')
+interface ProductItem {
+  id: string
+  name: string
+  price: number
+  cost: number
+  stock: number
+  variants?: any[] | null
+  image_url?: string | null
+  image_urls?: string[] | null
+  description?: string | null
+  main_category?: string | null
+  sub_category?: string | null
+  batch_id?: string | null
+  batch_name?: string | null
+  is_active?: boolean | null
+  created_at?: string
+}
 
-  const [editingProduct, setEditingProduct] = useState<any | null>(null)
+interface BatchItem {
+  id: string
+  name: string
+  status?: string
+}
+
+const getEffectiveProductCost = (prod: ProductItem): number => {
+  if (Array.isArray(prod.variants) && prod.variants.length > 0) {
+    const matchedCost = prod.variants.find(
+      (v: any) =>
+        typeof v === 'object' &&
+        v !== null &&
+        v.cost !== undefined &&
+        v.cost !== null &&
+        String(v.cost) !== '' &&
+        Number(v.cost) > 0
+    )
+    if (matchedCost) return Number(matchedCost.cost) || 0
+  }
+  return Number(prod.cost) || 0
+}
+
+const getEffectiveProductPrice = (prod: ProductItem): number => {
+  if (Number(prod.price) > 0) return Number(prod.price)
+  if (Array.isArray(prod.variants) && prod.variants.length > 0) {
+    const firstPriced = prod.variants.find(
+      (v: any) =>
+        typeof v === 'object' &&
+        v !== null &&
+        v.price !== undefined &&
+        v.price !== null &&
+        String(v.price) !== '' &&
+        Number(v.price) > 0
+    )
+    if (firstPriced) return Number(firstPriced.price) || 0
+  }
+  return 0
+}
+
+const normalizeVariantsForEdit = (
+  variants: any[] | null | undefined,
+  fallbackPrice: number,
+  fallbackCost: number
+): EditableVariant[] => {
+  if (!Array.isArray(variants) || variants.length === 0) return []
+  return variants
+    .filter((v) => {
+      const label = typeof v === 'string' ? v : v?.name
+      return Boolean(label && label !== '單一規格')
+    })
+    .map((v) => {
+      if (typeof v === 'string') {
+        return {
+          name: v,
+          price: fallbackPrice > 0 ? String(fallbackPrice) : '',
+          cost: fallbackCost > 0 ? String(fallbackCost) : ''
+        }
+      }
+      return {
+        name: v?.name || '',
+        price:
+          v?.price !== undefined && v?.price !== null && String(v.price) !== ''
+            ? String(v.price)
+            : fallbackPrice > 0
+            ? String(fallbackPrice)
+            : '',
+        cost:
+          v?.cost !== undefined && v?.cost !== null && String(v.cost) !== ''
+            ? String(v.cost)
+            : fallbackCost > 0
+            ? String(fallbackCost)
+            : ''
+      }
+    })
+}
+
+export default function AdminProductsPage() {
+  const [products, setProducts] = useState<ProductItem[]>([])
+  const [batches, setBatches] = useState<BatchItem[]>([])
+  const [loading, setLoading] = useState(true)
+
+  const [mainFilter, setMainFilter] = useState<'ALL' | 'overseas' | 'selected'>('ALL')
+  const [batchFilter, setBatchFilter] = useState<string>('ALL')
+  const [searchQuery, setSearchQuery] = useState('')
+  const [toastMsg, setToastMsg] = useState('')
+
+  // 編輯 Modal 狀態
+  const [editingProduct, setEditingProduct] = useState<ProductItem | null>(null)
   const [editName, setEditName] = useState('')
   const [editPrice, setEditPrice] = useState('')
   const [editCost, setEditCost] = useState('')
   const [editStock, setEditStock] = useState('')
-  const [editVariantRows, setEditVariantRows] = useState<EditVariantRow[]>([])
-  const [editDescription, setEditDescription] = useState('')
-  
-  const [editImageUrls, setEditImageUrls] = useState<string[]>([])
-  const [newImageUrlInput, setNewImageUrlInput] = useState('')
-  const [uploadingImage, setUploadingImage] = useState(false)
-  const fileInputRef = useRef<HTMLInputElement>(null)
-
-  const [editMainCategory, setEditMainCategory] = useState<'overseas' | 'selected'>('overseas')
-  const [editSubCategory, setEditSubCategory] = useState<string>('limited')
   const [editBatchId, setEditBatchId] = useState('')
-  const [showNewBatchInput, setShowNewBatchInput] = useState(false)
-  const [newBatchName, setNewBatchName] = useState('')
-
-  const [updating, setUpdating] = useState(false)
-  const [successMsg, setSuccessMsg] = useState('')
+  const [editMainCategory, setEditMainCategory] = useState<'overseas' | 'selected'>('overseas')
+  const [editSubCategory, setEditSubCategory] = useState('limited')
+  const [editDescription, setEditDescription] = useState('')
+  const [editVariants, setEditVariants] = useState<EditableVariant[]>([])
+  const [editImageUrls, setEditImageUrls] = useState<string[]>([])
+  const [newImageUrl, setNewImageUrl] = useState('')
+  const [uploadingImg, setUploadingImg] = useState(false)
+  const [saving, setSaving] = useState(false)
 
   useEffect(() => {
     fetchData()
   }, [])
 
+  const showToast = (msg: string) => {
+    setToastMsg(msg)
+    setTimeout(() => setToastMsg(''), 3000)
+  }
+
   const fetchData = async () => {
     setLoading(true)
     try {
-      const { data: prodData, error: prodErr } = await supabase
-        .from('products')
-        .select('*')
-        .order('created_at', { ascending: false })
+      const [{ data: prodData, error: prodErr }, { data: batchData }] = await Promise.all([
+        supabase.from('products').select('*').order('created_at', { ascending: false }),
+        supabase.from('batches').select('id, name, status').order('created_at', { ascending: false })
+      ])
 
       if (prodErr) throw prodErr
-      if (prodData) setProducts(prodData)
 
-      const { data: batchData, error: batchErr } = await supabase
-        .from('batches')
-        .select('*')
-        .order('created_at', { ascending: false })
+      const endedBatchIds = new Set(
+        (batchData || []).filter((b: BatchItem) => b.status === 'ended').map((b: BatchItem) => b.id)
+      )
 
-      if (batchErr) throw batchErr
-      if (batchData) setBatches(batchData)
+      const activeList = (prodData || []).filter(
+        (p: ProductItem) => !p.batch_id || !endedBatchIds.has(p.batch_id)
+      )
 
+      setProducts(activeList)
+      setBatches(batchData || [])
     } catch (err) {
       console.error(err)
-      alert('載入商品或批次失敗')
     } finally {
       setLoading(false)
     }
   }
 
-  const handleCreateBatch = async () => {
-    if (!newBatchName.trim()) {
-      alert('請輸入批次名稱')
-      return
-    }
-
+  const handleToggleActive = async (prod: ProductItem) => {
+    const nextActive = prod.is_active === false ? true : false
     try {
-      const { data, error } = await supabase
-        .from('batches')
-        .insert([{ name: newBatchName.trim(), status: 'active' }])
-        .select()
-
-      if (error) throw error
-
-      if (data && data[0]) {
-        setBatches([data[0], ...batches])
-        setEditBatchId(data[0].id)
-        setNewBatchName('')
-        setShowNewBatchInput(false)
-      }
-    } catch (err: any) {
-      console.error(err)
-      alert(`新增批次失敗：${err.message || '未知錯誤'}`)
-    }
-  }
-
-  const handleToggleActive = async (product: any) => {
-    const currentActive = product.is_active !== false
-    const nextActive = !currentActive
-
-    try {
-      const updatePayload = { is_active: nextActive }
-
       const { error } = await supabase
         .from('products')
-        .update(updatePayload)
-        .eq('id', product.id)
-
+        .update({ is_active: nextActive })
+        .eq('id', prod.id)
       if (error) throw error
 
-      setProducts(products.map(p => p.id === product.id ? { ...p, ...updatePayload } : p))
-      
-      setSuccessMsg(`🎉 商品「${product.name}」已${nextActive ? '重新上架' : '單獨下架'}！`)
-      setTimeout(() => setSuccessMsg(''), 3000)
-    } catch (err: any) {
-      console.error(err)
-      alert(`操作失敗：${err.message || '未知錯誤'}`)
-    }
-  }
-
-  const handleDeleteProduct = async (id: string, name: string) => {
-    if (!confirm(`確定要刪除商品「${String(name)}」嗎？`)) return
-
-    try {
-      const { error } = await supabase.from('products').delete().eq('id', id)
-      if (error) throw error
-      setProducts(products.filter(p => p.id !== id))
+      setProducts(products.map((p) => (p.id === prod.id ? { ...p, is_active: nextActive } : p)))
+      showToast(nextActive ? `已重新上架：${prod.name}` : `已下架：${prod.name}`)
     } catch (err) {
       console.error(err)
-      alert('刪除失敗')
+      alert('更新上下架狀態失敗')
     }
   }
 
-  const parseVariantsToRows = (rawVariants: any, fallbackPrice: any, fallbackCost: any): EditVariantRow[] => {
-    let list: any[] = []
-    if (Array.isArray(rawVariants)) {
-      list = rawVariants
-    } else if (typeof rawVariants === 'string' && rawVariants.trim()) {
-      list = rawVariants.split('\n').map(s => s.trim()).filter(Boolean)
-    }
-
-    const filtered = list.filter((v) => {
-      const n = typeof v === 'string' ? v : v?.name
-      return Boolean(n && n !== '單一規格')
-    })
-
-    return filtered.map((v) => {
-      if (typeof v === 'string') {
-        return {
-          name: v,
-          price: fallbackPrice !== undefined && fallbackPrice !== null ? String(fallbackPrice) : '',
-          cost: fallbackCost !== undefined && fallbackCost !== null ? String(fallbackCost) : ''
-        }
-      }
-      return {
-        name: v.name || '',
-        price: v.price !== undefined && v.price !== null && String(v.price) !== '' ? String(v.price) : String(fallbackPrice || ''),
-        cost: v.cost !== undefined && v.cost !== null && String(v.cost) !== '' ? String(v.cost) : String(fallbackCost || '')
-      }
-    })
-  }
-
-  const handleOpenEditModal = (p: any) => {
-    setEditingProduct(p)
-    setEditName(p.name || '')
-    setEditPrice(String(p.price ?? 0))
-    setEditCost(String(p.cost ?? 0))
-    setEditStock(String(p.stock || 9999))
-    setEditVariantRows(parseVariantsToRows(p.variants, p.price, p.cost))
-    setEditDescription(p.description || '')
-    
-    let imgs: string[] = []
-    if (Array.isArray(p.image_urls) && p.image_urls.length > 0) {
-      imgs = p.image_urls.filter(Boolean)
-    } else if (p.image_url) {
-      imgs = [p.image_url]
-    }
-    setEditImageUrls(imgs)
-    setNewImageUrlInput('')
-
-    const mCat = p.main_category || 'overseas'
-    const sCat = p.sub_category || 'limited'
-    setEditMainCategory(mCat)
-    setEditSubCategory(sCat)
-    setEditBatchId(p.batch_id || (batches.length > 0 ? batches[0].id : ''))
-  }
-
-  const addEditVariantRow = () => {
-    setEditVariantRows([
-      ...editVariantRows,
-      { name: '', price: editPrice || '', cost: editCost || '' }
-    ])
-  }
-
-  const updateEditVariantRow = (index: number, field: keyof EditVariantRow, value: string) => {
-    const next = [...editVariantRows]
-    next[index] = { ...next[index], [field]: value }
-    setEditVariantRows(next)
-  }
-
-  const removeEditVariantRow = (index: number) => {
-    setEditVariantRows(editVariantRows.filter((_, i) => i !== index))
-  }
-
-  const handleAddImageUrl = () => {
-    if (!newImageUrlInput.trim()) return
-    setEditImageUrls([...editImageUrls, newImageUrlInput.trim()])
-    setNewImageUrlInput('')
-  }
-
-  const handleRemoveImage = (indexToRemove: number) => {
-    setEditImageUrls(editImageUrls.filter((_, idx) => idx !== indexToRemove))
-  }
-
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files
-    if (!files || files.length === 0) return
-
-    setUploadingImage(true)
+  const handleDeleteProduct = async (prod: ProductItem) => {
+    if (!confirm(`確定要永久刪除「${prod.name}」嗎？`)) return
     try {
-      const uploadedUrls: string[] = []
+      const { error } = await supabase.from('products').delete().eq('id', prod.id)
+      if (error) throw error
 
-      for (let i = 0; i < files.length; i++) {
-        const file = files[i]
-        const fileExt = file.name.split('.').pop()
-        const fileName = `${Date.now()}_${Math.random().toString(36).substring(2, 7)}.${fileExt}`
-        const filePath = `products/${fileName}`
-
-        const { error: uploadError } = await supabase.storage
-          .from('product-images')
-          .upload(filePath, file)
-
-        if (uploadError) throw uploadError
-
-        const { data: publicURLData } = supabase.storage
-          .from('product-images')
-          .getPublicUrl(filePath)
-
-        if (publicURLData?.publicUrl) {
-          uploadedUrls.push(publicURLData.publicUrl)
-        }
-      }
-
-      setEditImageUrls(prev => [...prev, ...uploadedUrls])
-    } catch (err: any) {
+      setProducts(products.filter((p) => p.id !== prod.id))
+      showToast(`已刪除：${prod.name}`)
+    } catch (err) {
       console.error(err)
-      alert(`圖片上傳失敗：${err.message || '請確認 Supabase Storage 是否已建立 product-images 儲存桶'}`)
-    } finally {
-      setUploadingImage(false)
-      if (fileInputRef.current) {
-        fileInputRef.current.value = ''
-      }
+      alert('刪除商品失敗')
     }
   }
 
-  const handleUpdateProduct = async (e: React.FormEvent) => {
+  const openEditModal = (prod: ProductItem) => {
+    const effPrice = getEffectiveProductPrice(prod)
+    const effCost = getEffectiveProductCost(prod)
+
+    setEditingProduct(prod)
+    setEditName(prod.name || '')
+    setEditPrice(prod.price ? String(prod.price) : effPrice > 0 ? String(effPrice) : '')
+    setEditCost(prod.cost ? String(prod.cost) : effCost > 0 ? String(effCost) : '')
+    setEditStock(String(prod.stock ?? 999))
+    setEditBatchId(prod.batch_id || '')
+    setEditMainCategory(prod.main_category === 'selected' ? 'selected' : 'overseas')
+    setEditSubCategory(prod.sub_category || (prod.main_category === 'selected' ? 'ambient' : 'limited'))
+    setEditDescription(prod.description || '')
+    setEditVariants(normalizeVariantsForEdit(prod.variants, effPrice, effCost))
+
+    const imgs =
+      Array.isArray(prod.image_urls) && prod.image_urls.length > 0
+        ? prod.image_urls.filter(Boolean)
+        : prod.image_url
+        ? [prod.image_url]
+        : []
+    setEditImageUrls(imgs)
+    setNewImageUrl('')
+  }
+
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    setUploadingImg(true)
+    try {
+      const fileName = `${Date.now()}-${Math.random().toString(36).substring(2, 8)}.jpg`
+      const { error } = await supabase.storage
+        .from('product-images')
+        .upload(fileName, file, { upsert: true })
+      if (error) throw error
+
+      const { data } = supabase.storage.from('product-images').getPublicUrl(fileName)
+      if (data?.publicUrl) {
+        setEditImageUrls([...editImageUrls, data.publicUrl])
+      }
+    } catch (err) {
+      console.error(err)
+      alert('圖片上傳失敗')
+    } finally {
+      setUploadingImg(false)
+    }
+  }
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!editingProduct) return
 
-    setUpdating(true)
+    const validVariants = editVariants.filter((v) => v.name.trim() !== '')
+    if (validVariants.length === 0 && editPrice.trim() === '') {
+      alert('單一品項請填寫售價，或多規格商品請至少填寫一組規格名稱與售價')
+      return
+    }
+
+    setSaving(true)
     try {
-      const selectedBatch = batches.find(b => b.id === editBatchId)
-      const targetBatchName = selectedBatch ? selectedBatch.name : (
-        editMainCategory === 'selected' 
-          ? (editSubCategory === 'ambient' ? '常溫好物' : editSubCategory === 'refrigerated' ? '冷藏好物' : '冷凍好物')
-          : (editSubCategory === 'international' ? '各國連線' : '限時下單')
-      )
-      const targetBatchId = selectedBatch ? selectedBatch.id : null
+      const firstVariantPrice = validVariants.find((v) => v.price.trim() !== '')
+      const firstVariantCost = validVariants.find((v) => v.cost.trim() !== '')
 
-      const validRows = editVariantRows.filter(r => r.name.trim() !== '')
-      const firstValid = validRows[0]
-      const basePrice = editPrice.trim() !== ''
-        ? Number(editPrice)
-        : (firstValid && firstValid.price.trim() !== '' ? Number(firstValid.price) : 0)
-      const baseCost = editCost.trim() !== ''
-        ? Number(editCost)
-        : (firstValid && firstValid.cost.trim() !== '' ? Number(firstValid.cost) : 0)
+      const resolvedPrice =
+        editPrice.trim() !== ''
+          ? Number(editPrice)
+          : firstVariantPrice
+          ? Number(firstVariantPrice.price)
+          : 0
 
-      const variantsPayload = validRows.length > 0
-        ? validRows.map(r => ({
-            name: r.name.trim(),
-            price: r.price.trim() !== '' ? Number(r.price) : basePrice,
-            cost: r.cost.trim() !== '' ? Number(r.cost) : baseCost
-          }))
-        : [{ name: '單一規格', price: basePrice, cost: baseCost }]
+      const resolvedCost =
+        editCost.trim() !== ''
+          ? Number(editCost)
+          : firstVariantCost
+          ? Number(firstVariantCost.cost)
+          : 0
 
-      const updatedData = {
+      const variantsPayload =
+        validVariants.length > 0
+          ? validVariants.map((v) => ({
+              name: v.name.trim(),
+              price: v.price.trim() !== '' ? Number(v.price) : resolvedPrice,
+              cost: v.cost.trim() !== '' ? Number(v.cost) : resolvedCost
+            }))
+          : [{ name: '單一規格', price: resolvedPrice, cost: resolvedCost }]
+
+      const matchedBatch = batches.find((b) => b.id === editBatchId)
+      const resolvedBatchName = matchedBatch
+        ? matchedBatch.name
+        : editingProduct.batch_name ||
+          (editMainCategory === 'selected' ? '嚴選好物' : '海外代購')
+
+      const updatedPayload = {
         name: editName.trim(),
-        price: basePrice,
-        cost: baseCost,
-        stock: 9999,
-        variants: variantsPayload,
-        description: editDescription.trim() || null,
-        image_urls: editImageUrls,
-        image_url: editImageUrls.length > 0 ? editImageUrls[0] : null,
+        price: resolvedPrice,
+        cost: resolvedCost,
+        stock: Number(editStock) || 0,
+        batch_id: editBatchId || null,
+        batch_name: resolvedBatchName,
         main_category: editMainCategory,
         sub_category: editSubCategory,
-        batch_id: targetBatchId,
-        batch_name: targetBatchName,
+        description: editDescription.trim() || null,
+        variants: variantsPayload,
+        image_urls: editImageUrls,
+        image_url: editImageUrls.length > 0 ? editImageUrls[0] : null
       }
 
       const { error } = await supabase
         .from('products')
-        .update(updatedData)
+        .update(updatedPayload)
         .eq('id', editingProduct.id)
 
       if (error) throw error
 
-      setProducts(products.map(p => p.id === editingProduct.id ? { ...p, ...updatedData } : p))
-      setSuccessMsg('🎉 商品修改成功！')
-      setTimeout(() => setSuccessMsg(''), 3000)
+      setProducts(
+        products.map((p) => (p.id === editingProduct.id ? { ...p, ...updatedPayload } : p))
+      )
       setEditingProduct(null)
+      showToast(`已更新商品：${updatedPayload.name}`)
     } catch (err: any) {
       console.error(err)
-      alert(`修改失敗：${err.message || '未知錯誤'}`)
+      alert(`儲存失敗：${err.message || '未知錯誤'}`)
     } finally {
-      setUpdating(false)
+      setSaving(false)
     }
   }
 
-  const endedBatchIds = new Set(batches.filter(b => b.status === 'ended').map(b => b.id))
-  const endedBatchNames = new Set(batches.filter(b => b.status === 'ended').map(b => b.name))
+  const overseasCount = products.filter((p) => p.main_category !== 'selected').length
+  const selectedCount = products.filter((p) => p.main_category === 'selected').length
 
-  const validProducts = products.filter(p => {
-    return !((p.batch_id && endedBatchIds.has(p.batch_id)) || (p.batch_name && endedBatchNames.has(p.batch_name)))
-  })
-
-  const filteredProducts = validProducts.filter(p => {
-    const mCat = p.main_category || 'overseas'
-    const sCat = p.sub_category || 'limited'
-
-    if (activeMainTab === 'overseas' && mCat !== 'overseas') return false
-    if (activeMainTab === 'selected' && mCat !== 'selected') return false
-
-    if (activeSubTab !== 'ALL' && sCat !== activeSubTab) return false
-
-    if (selectedBatchFilter !== 'ALL') {
-      if (p.batch_id !== selectedBatchFilter) return false
+  const filteredProducts = products.filter((p) => {
+    if (mainFilter === 'overseas' && p.main_category === 'selected') return false
+    if (mainFilter === 'selected' && p.main_category !== 'selected') return false
+    if (batchFilter !== 'ALL' && p.batch_id !== batchFilter) return false
+    if (searchQuery.trim() !== '') {
+      const q = searchQuery.toLowerCase()
+      const matchName = (p.name || '').toLowerCase().includes(q)
+      const matchBatch = (p.batch_name || '').toLowerCase().includes(q)
+      if (!matchName && !matchBatch) return false
     }
-
     return true
   })
 
-  const getVariantDisplayLabels = (product: any): string[] => {
-    const raw = product.variants
-    if (!Array.isArray(raw) || raw.length === 0) return []
-    return raw
-      .map((v) => {
-        if (typeof v === 'string') return v
-        if (!v?.name || v.name === '單一規格') return null
-        if (v.price !== undefined && v.price !== null && String(v.price) !== '') {
-          return `${v.name} (NT$${Number(v.price).toLocaleString()})`
-        }
-        return v.name
-      })
-      .filter(Boolean) as string[]
-  }
-
-  const getProductImages = (p: any): string[] => {
-    if (Array.isArray(p.image_urls) && p.image_urls.length > 0) return p.image_urls.filter(Boolean)
-    if (p.image_url) return [p.image_url]
-    return []
-  }
-
   return (
-    <div className="p-6 md:p-8 max-w-7xl mx-auto space-y-6">
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
-        <div>
-          <h1 className="text-xl font-black text-white flex items-center gap-2.5">
-            <Package className="w-5 h-5 text-emerald-400" />
-            商品管理中心
-          </h1>
-          <p className="text-xs text-slate-400 mt-1">
-            統一檢視與管理所有海外代購與 7-11 嚴選好物商品（已結束批次的商品將自動隱藏）。
-          </p>
-        </div>
+    <div className="p-6 md:p-8 max-w-6xl mx-auto space-y-6">
+      <div>
+        <h1 className="text-xl font-black text-white flex items-center gap-2.5">
+          <Package className="w-5 h-5 text-emerald-400" />
+          商品管理中心
+        </h1>
+        <p className="text-xs text-slate-400 mt-1">
+          統一檢視與管理所有海外代購與 7-11 嚴選好物商品（各規格獨立售價與成本已同步顯示與可編輯）。
+        </p>
       </div>
 
-      {successMsg && (
-        <div className="bg-emerald-950/40 border border-emerald-500/40 text-emerald-400 p-4 rounded-2xl text-xs font-bold flex items-center gap-2">
-          <Check className="w-4 h-4" /> {successMsg}
+      {toastMsg && (
+        <div className="bg-emerald-950/50 border border-emerald-500/40 text-emerald-300 px-4 py-3 rounded-2xl text-xs font-bold flex items-center gap-2">
+          <Check className="w-4 h-4 text-emerald-400" /> {toastMsg}
         </div>
       )}
 
-      <div className="grid grid-cols-3 gap-3">
+      {/* 統計卡片 */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <button
-          onClick={() => { setActiveMainTab('all'); setActiveSubTab('ALL'); setSelectedBatchFilter('ALL'); }}
-          className={`p-4 rounded-2xl border text-left transition cursor-pointer ${
-            activeMainTab === 'all' ? 'bg-slate-800 border-emerald-500 text-white shadow-lg' : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+          type="button"
+          onClick={() => setMainFilter('ALL')}
+          className={`text-left rounded-2xl p-4 border transition cursor-pointer ${
+            mainFilter === 'ALL'
+              ? 'bg-slate-900 border-emerald-500/60 shadow'
+              : 'bg-slate-900/60 border-slate-800 hover:border-slate-700'
           }`}
         >
-          <div className="text-xs font-semibold text-slate-400">全部商品</div>
-          <div className="text-lg font-black text-white mt-1">{validProducts.length} 項</div>
+          <div className="text-xs text-slate-400">全部商品</div>
+          <div className="text-lg font-black text-white mt-1">{products.length} 項</div>
         </button>
 
         <button
-          onClick={() => { setActiveMainTab('overseas'); setActiveSubTab('limited'); setSelectedBatchFilter('ALL'); }}
-          className={`p-4 rounded-2xl border text-left transition cursor-pointer ${
-            activeMainTab === 'overseas' ? 'bg-blue-950/40 border-blue-500 text-blue-300 shadow-lg' : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+          type="button"
+          onClick={() => setMainFilter('overseas')}
+          className={`text-left rounded-2xl p-4 border transition cursor-pointer ${
+            mainFilter === 'overseas'
+              ? 'bg-slate-900 border-blue-500/60 shadow'
+              : 'bg-slate-900/60 border-slate-800 hover:border-slate-700'
           }`}
         >
-          <div className="text-xs font-semibold text-blue-400">🌍 海外代購</div>
-          <div className="text-lg font-black text-white mt-1">
-            {validProducts.filter(p => (p.main_category || 'overseas') === 'overseas').length} 項
-          </div>
+          <div className="text-xs text-blue-400">海外代購</div>
+          <div className="text-lg font-black text-white mt-1">{overseasCount} 項</div>
         </button>
 
         <button
-          onClick={() => { setActiveMainTab('selected'); setActiveSubTab('ambient'); setSelectedBatchFilter('ALL'); }}
-          className={`p-4 rounded-2xl border text-left transition cursor-pointer ${
-            activeMainTab === 'selected' ? 'bg-emerald-950/40 border-emerald-500 text-emerald-300 shadow-lg' : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+          type="button"
+          onClick={() => setMainFilter('selected')}
+          className={`text-left rounded-2xl p-4 border transition cursor-pointer ${
+            mainFilter === 'selected'
+              ? 'bg-slate-900 border-emerald-500/60 shadow'
+              : 'bg-slate-900/60 border-slate-800 hover:border-slate-700'
           }`}
         >
-          <div className="text-xs font-semibold text-emerald-400">📦 嚴選好物</div>
-          <div className="text-lg font-black text-white mt-1">
-            {validProducts.filter(p => p.main_category === 'selected').length} 項
-          </div>
+          <div className="text-xs text-emerald-400">嚴選好物</div>
+          <div className="text-lg font-black text-white mt-1">{selectedCount} 項</div>
         </button>
       </div>
 
-      {activeMainTab === 'overseas' && (
-        <div className="flex gap-2 bg-slate-900 p-2 rounded-2xl border border-slate-800">
-          <button
-            onClick={() => setActiveSubTab('limited')}
-            className={`flex-1 py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
-              activeSubTab === 'limited' ? 'bg-rose-500 text-white shadow' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            ⏳ 限時下單 ({validProducts.filter(p => (p.main_category || 'overseas') === 'overseas' && (p.sub_category || 'limited') === 'limited').length})
-          </button>
-          <button
-            onClick={() => setActiveSubTab('international')}
-            className={`flex-1 py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
-              activeSubTab === 'international' ? 'bg-blue-500 text-white shadow' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            🌍 各國連線 ({validProducts.filter(p => (p.main_category || 'overseas') === 'overseas' && p.sub_category === 'international').length})
-          </button>
+      {/* 搜尋與批次篩選 */}
+      <div className="flex flex-col sm:flex-row gap-3">
+        <div className="relative flex-1">
+          <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            placeholder="搜尋商品名稱或批次..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            className="w-full bg-slate-900 border border-slate-800 rounded-xl pl-10 pr-4 py-2.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
+          />
         </div>
-      )}
 
-      {activeMainTab === 'selected' && (
-        <div className="flex gap-2 bg-slate-900 p-2 rounded-2xl border border-slate-800">
-          <button
-            onClick={() => setActiveSubTab('ambient')}
-            className={`flex-1 py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
-              activeSubTab === 'ambient' ? 'bg-emerald-500 text-slate-950 shadow' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            📦 常溫 ({validProducts.filter(p => p.main_category === 'selected' && p.sub_category === 'ambient').length})
-          </button>
-          <button
-            onClick={() => setActiveSubTab('refrigerated')}
-            className={`flex-1 py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
-              activeSubTab === 'refrigerated' ? 'bg-amber-500 text-slate-950 shadow' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            🔥 冷藏 ({validProducts.filter(p => p.main_category === 'selected' && p.sub_category === 'refrigerated').length})
-          </button>
-          <button
-            onClick={() => setActiveSubTab('frozen')}
-            className={`flex-1 py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
-              activeSubTab === 'frozen' ? 'bg-cyan-500 text-slate-950 shadow' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            ❄️ 冷凍 ({validProducts.filter(p => p.main_category === 'selected' && p.sub_category === 'frozen').length})
-          </button>
-        </div>
-      )}
+        <select
+          value={batchFilter}
+          onChange={(e) => setBatchFilter(e.target.value)}
+          className="bg-slate-900 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-400 cursor-pointer"
+        >
+          <option value="ALL">全部批次</option>
+          {batches.map((b) => (
+            <option key={b.id} value={b.id}>
+              {b.name}
+            </option>
+          ))}
+        </select>
+      </div>
 
-      {activeMainTab === 'overseas' && activeSubTab === 'international' && (
-        <div className="bg-slate-900 border border-slate-800 p-4 rounded-2xl space-y-2">
-          <div className="text-xs font-bold text-emerald-400 flex items-center gap-1.5">
-            <Layers className="w-4 h-4" /> 依連線批次篩選：
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <button
-              onClick={() => setSelectedBatchFilter('ALL')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer border ${
-                selectedBatchFilter === 'ALL'
-                  ? 'bg-emerald-500 text-slate-950 border-emerald-400'
-                  : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'
-              }`}
-            >
-              全部批次
-            </button>
-            {batches.filter(b => b.status !== 'ended').map(b => {
-              const batchNameStr = typeof b.name === 'string' ? b.name : String(b?.name || '未命名批次')
-              return (
-                <button
-                  key={b.id}
-                  onClick={() => setSelectedBatchFilter(b.id)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer border ${
-                    selectedBatchFilter === b.id
-                      ? 'bg-emerald-500 text-slate-950 border-emerald-400'
-                      : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'
-                  }`}
-                >
-                  {batchNameStr}
-                </button>
-              )
-            })}
-          </div>
-        </div>
-      )}
-
+      {/* 商品列表 */}
       {loading ? (
-        <div className="text-center py-20 text-xs text-slate-500">載入商品中...</div>
+        <div className="text-center py-16 text-xs text-slate-500">載入商品中...</div>
       ) : filteredProducts.length === 0 ? (
-        <div className="bg-slate-900 border border-slate-800 rounded-3xl p-12 text-center space-y-3">
-          <AlertCircle className="w-8 h-8 text-slate-500 mx-auto" />
-          <div className="text-sm font-bold text-slate-300">此分類目前沒有商品</div>
-          <p className="text-xs text-slate-500">請至左側「一鍵快速上架」新增商品！</p>
-        </div>
+        <div className="text-center py-16 text-xs text-slate-500">沒有符合條件的商品</div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredProducts.map((p) => {
-            const variantLabels = getVariantDisplayLabels(p)
-            const productName = typeof p.name === 'string' ? p.name : String(p?.name || '未命名商品')
-            const isActive = p.is_active !== false
-            const images = getProductImages(p)
-            const mCat = p.main_category || 'overseas'
-            const sCat = p.sub_category || 'limited'
+          {filteredProducts.map((prod) => {
+            const imgs =
+              Array.isArray(prod.image_urls) && prod.image_urls.length > 0
+                ? prod.image_urls.filter(Boolean)
+                : prod.image_url
+                ? [prod.image_url]
+                : []
+
+            const displayPrice = getEffectiveProductPrice(prod)
+            const displayCost = getEffectiveProductCost(prod)
+
+            const visibleVariants = Array.isArray(prod.variants)
+              ? prod.variants.filter((v: any) => {
+                  const n = typeof v === 'string' ? v : v?.name
+                  return Boolean(n && n !== '單一規格')
+                })
+              : []
+
+            const isInactive = prod.is_active === false
 
             return (
-              <div key={p.id} className={`bg-slate-900 border rounded-3xl p-5 space-y-4 shadow-xl flex flex-col justify-between transition ${
-                isActive ? 'border-slate-800' : 'border-rose-900/50 bg-slate-900/60'
-              }`}>
+              <div
+                key={prod.id}
+                className={`bg-slate-900 border rounded-3xl p-4 flex flex-col justify-between gap-4 transition ${
+                  isInactive ? 'border-slate-800/60 opacity-65' : 'border-slate-800 hover:border-slate-700'
+                }`}
+              >
                 <div className="space-y-3">
-                  <div className="flex justify-between items-center">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700">
-                        {mCat === 'overseas' ? (sCat === 'limited' ? '⏳ 海外代購・限時下單' : `🌍 ${p.batch_name || '各國連線'}`) : (
-                          sCat === 'ambient' ? `📦 嚴選好物・常溫 (${p.batch_name || '常溫好物'})` : sCat === 'refrigerated' ? `🔥 嚴選好物・冷藏 (${p.batch_name || '冷藏好物'})` : `❄️ 嚴選好物・冷凍 (${p.batch_name || '冷凍好物'})`
-                        )}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] bg-slate-800 text-emerald-300 px-2.5 py-1 rounded-lg font-bold truncate">
+                      {prod.batch_name || (prod.main_category === 'selected' ? '嚴選好物' : '海外代購')}
+                    </span>
+                    {isInactive && (
+                      <span className="text-[10px] bg-rose-500/20 text-rose-300 border border-rose-500/30 px-2 py-0.5 rounded-full font-bold">
+                        已下架
                       </span>
-                      {!isActive && (
-                        <span className="text-[10px] bg-rose-500/20 text-rose-400 border border-rose-500/30 px-2 py-0.5 rounded font-bold">
-                          已下架
+                    )}
+                  </div>
+
+                  <div className="flex gap-3 items-start">
+                    <div className="relative shrink-0">
+                      {imgs.length > 0 ? (
+                        <img
+                          src={imgs[0]}
+                          alt={prod.name}
+                          className="w-16 h-16 rounded-2xl object-cover border border-slate-800"
+                        />
+                      ) : (
+                        <div className="w-16 h-16 rounded-2xl bg-slate-950 border border-slate-800 flex items-center justify-center text-[10px] text-slate-600">
+                          無圖
+                        </div>
+                      )}
+                      {imgs.length > 1 && (
+                        <span className="absolute -bottom-1.5 -right-1.5 bg-sky-500 text-slate-950 text-[10px] font-black px-1.5 py-0.5 rounded-full">
+                          {imgs.length}張
                         </span>
                       )}
                     </div>
-                  </div>
 
-                  <div className="flex items-center gap-3">
-                    {images.length > 0 ? (
-                      <div className="relative">
-                        <img src={images[0]} alt={productName} className="w-14 h-14 rounded-2xl object-cover border border-slate-800" />
-                        {images.length > 1 && (
-                          <span className="absolute -bottom-1.5 -right-1.5 bg-emerald-500 text-slate-950 font-bold text-[9px] px-1.5 py-0.5 rounded-full shadow">
-                            {images.length}張
-                          </span>
-                        )}
-                      </div>
-                    ) : (
-                      <div className="w-14 h-14 rounded-2xl bg-slate-950 border border-slate-800 flex items-center justify-center text-slate-600 text-xs">
-                        無圖
-                      </div>
-                    )}
-                    <div>
-                      <h2 className="text-sm font-bold text-white">{productName}</h2>
-                      <div className="flex items-center gap-2 mt-0.5">
-                        <span className="text-emerald-400 font-black text-sm">售 NT$ {String(p.price ?? 0)}</span>
-                        <span className="text-slate-400 text-xs">/ 成本 NT$ {String(p.cost ?? 0)}</span>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <h2 className="text-sm font-bold text-white line-clamp-2">{prod.name}</h2>
+                      <div className="text-xs font-mono">
+                        <span className="text-emerald-400 font-bold">
+                          售 NT$ {displayPrice.toLocaleString()}
+                        </span>
+                        <span className="text-slate-500 mx-1.5">/</span>
+                        <span className="text-amber-300 font-bold">
+                          成本 NT$ {displayCost.toLocaleString()}
+                        </span>
                       </div>
                     </div>
                   </div>
 
-                  {variantLabels.length > 0 && (
+                  {visibleVariants.length > 0 && (
                     <div className="flex flex-wrap gap-1.5 pt-1">
-                      {variantLabels.map((label, idx) => (
-                        <span key={idx} className="text-[10px] bg-slate-950 border border-slate-800 text-slate-300 px-2.5 py-1 rounded-md font-mono">
-                          {label}
-                        </span>
-                      ))}
+                      {visibleVariants.map((v: any, idx: number) => {
+                        const vName = typeof v === 'string' ? v : v?.name
+                        const vPrice =
+                          typeof v === 'object' && v?.price !== undefined && v?.price !== ''
+                            ? Number(v.price)
+                            : displayPrice
+                        const vCost =
+                          typeof v === 'object' && v?.cost !== undefined && v?.cost !== ''
+                            ? Number(v.cost)
+                            : displayCost
+
+                        return (
+                          <span
+                            key={idx}
+                            className="text-[11px] bg-slate-950 border border-slate-800 text-slate-200 px-2.5 py-1 rounded-xl font-mono"
+                          >
+                            {vName}{' '}
+                            <span className="text-emerald-400">(NT${vPrice.toLocaleString()})</span>{' '}
+                            <span className="text-amber-300/90">[本${vCost.toLocaleString()}]</span>
+                          </span>
+                        )
+                      })}
                     </div>
                   )}
                 </div>
 
-                <div className="pt-3 border-t border-slate-800/80 flex justify-between items-center">
+                <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-800/80">
                   <button
-                    onClick={() => handleToggleActive(p)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1 cursor-pointer border ${
-                      isActive
-                        ? 'bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border-amber-500/30'
-                        : 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
-                    }`}
+                    type="button"
+                    onClick={() => handleToggleActive(prod)}
+                    className="py-2 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-300 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer transition"
                   >
-                    {isActive ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                    {isActive ? '單獨下架' : '重新上架'}
+                    {isInactive ? (
+                      <>
+                        <Eye className="w-3.5 h-3.5 text-emerald-400" /> 上架
+                      </>
+                    ) : (
+                      <>
+                        <EyeOff className="w-3.5 h-3.5 text-amber-400" /> 單獨下架
+                      </>
+                    )}
                   </button>
 
-                  <div className="flex gap-2">
-                    <button
-                      onClick={() => handleOpenEditModal(p)}
-                      className="px-3 py-1.5 bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 border border-sky-500/30 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" /> 編輯
-                    </button>
-                    <button
-                      onClick={() => handleDeleteProduct(p.id, productName)}
-                      className="px-3 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" /> 刪除
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openEditModal(prod)}
+                    className="py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-300 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer transition"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" /> 編輯
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteProduct(prod)}
+                    className="py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-400 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer transition"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> 刪除
+                  </button>
                 </div>
               </div>
             )
@@ -615,316 +585,237 @@ export default function AdminProductsPage() {
         </div>
       )}
 
+      {/* 編輯 Modal */}
       {editingProduct && (
         <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-          <form onSubmit={handleUpdateProduct} className="bg-slate-900 border border-slate-800 rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
+          <form
+            onSubmit={handleSaveEdit}
+            className="bg-slate-900 border border-slate-800 rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto"
+          >
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h3 className="text-base font-bold text-white flex items-center gap-2">
-                <Edit3 className="w-4 h-4 text-emerald-400" />
-                編輯商品資料、規格價格與成本
+                <Edit3 className="w-4 h-4 text-emerald-400" /> 編輯商品、規格售價與成本
               </h3>
-              <button type="button" onClick={() => setEditingProduct(null)} className="text-slate-400 hover:text-slate-200 cursor-pointer">
+              <button
+                type="button"
+                onClick={() => setEditingProduct(null)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="space-y-4">
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-300">1. 上架主分類</label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => { setEditMainCategory('overseas'); setEditSubCategory('limited'); }}
-                    className={`py-2.5 rounded-xl text-xs font-bold transition border cursor-pointer ${
-                      editMainCategory === 'overseas' ? 'bg-blue-600 border-blue-500 text-white' : 'bg-slate-950 border-slate-800 text-slate-400'
-                    }`}
-                  >
-                    🌍 海外代購
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setEditMainCategory('selected'); setEditSubCategory('ambient'); }}
-                    className={`py-2.5 rounded-xl text-xs font-bold transition border cursor-pointer ${
-                      editMainCategory === 'selected' ? 'bg-emerald-600 border-emerald-500 text-white' : 'bg-slate-950 border-slate-800 text-slate-400'
-                    }`}
-                  >
-                    📦 嚴選好物
-                  </button>
-                </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-slate-300">商品名稱</label>
+              <input
+                type="text"
+                required
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
+              />
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-300">預設售價 (NT$)</label>
+                <input
+                  type="number"
+                  value={editPrice}
+                  onChange={(e) => setEditPrice(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-emerald-400 font-mono focus:outline-none focus:border-emerald-400"
+                />
               </div>
 
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-300">2. 子分類 / 溫層</label>
-                {editMainCategory === 'overseas' ? (
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setEditSubCategory('limited')}
-                      className={`py-2 rounded-xl text-xs font-bold transition border cursor-pointer ${
-                        editSubCategory === 'limited' ? 'bg-rose-500 text-white' : 'bg-slate-950 border-slate-800 text-slate-400'
-                      }`}
-                    >
-                      ⏳ 限時下單
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setEditSubCategory('international')}
-                      className={`py-2 rounded-xl text-xs font-bold transition border cursor-pointer ${
-                        editSubCategory === 'international' ? 'bg-blue-500 text-white' : 'bg-slate-950 border-slate-800 text-slate-400'
-                      }`}
-                    >
-                      🌍 各國連線
-                    </button>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-3 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setEditSubCategory('ambient')}
-                      className={`py-2 rounded-xl text-xs font-bold transition border cursor-pointer ${
-                        editSubCategory === 'ambient' ? 'bg-emerald-500 text-slate-950' : 'bg-slate-950 border-slate-800 text-slate-400'
-                      }`}
-                    >
-                      📦 常溫
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setEditSubCategory('refrigerated')}
-                      className={`py-2 rounded-xl text-xs font-bold transition border cursor-pointer ${
-                        editSubCategory === 'refrigerated' ? 'bg-amber-500 text-slate-950' : 'bg-slate-950 border-slate-800 text-slate-400'
-                      }`}
-                    >
-                      🔥 冷藏
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setEditSubCategory('frozen')}
-                      className={`py-2 rounded-xl text-xs font-bold transition border cursor-pointer ${
-                        editSubCategory === 'frozen' ? 'bg-cyan-500 text-slate-950' : 'bg-slate-950 border-slate-800 text-slate-400'
-                      }`}
-                    >
-                      ❄️ 冷凍
-                    </button>
-                  </div>
-                )}
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-amber-300">預設成本 (NT$)</label>
+                <input
+                  type="number"
+                  value={editCost}
+                  onChange={(e) => setEditCost(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-amber-300 font-mono focus:outline-none focus:border-emerald-400"
+                />
               </div>
 
-              <div className="space-y-2 p-3.5 bg-slate-950 border border-slate-800 rounded-2xl">
-                <div className="flex justify-between items-center">
-                  <label className="text-xs font-bold text-emerald-400 flex items-center gap-1.5">
-                    📌 3. 選擇所屬團購 / 連線批次
-                  </label>
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-300">庫存數量</label>
+                <input
+                  type="number"
+                  value={editStock}
+                  onChange={(e) => setEditStock(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-200 font-mono focus:outline-none focus:border-emerald-400"
+                />
+              </div>
+            </div>
+
+            {/* 多規格售價與成本編輯 */}
+            <div className="space-y-2 p-3 bg-slate-950/70 border border-slate-800 rounded-2xl">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-200">多規格售價與成本</span>
+                <button
+                  type="button"
+                  onClick={() => setEditVariants([...editVariants, { name: '', price: '', cost: '' }])}
+                  className="px-2.5 py-1 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" /> 新增規格
+                </button>
+              </div>
+
+              {editVariants.map((row, idx) => (
+                <div
+                  key={idx}
+                  className="grid grid-cols-12 gap-1.5 items-center bg-slate-900 p-1.5 rounded-xl border border-slate-800"
+                >
+                  <input
+                    type="text"
+                    placeholder="規格名稱"
+                    value={row.name}
+                    onChange={(e) => {
+                      const next = [...editVariants]
+                      next[idx] = { ...next[idx], name: e.target.value }
+                      setEditVariants(next)
+                    }}
+                    className="col-span-5 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs text-slate-200"
+                  />
+                  <input
+                    type="number"
+                    placeholder="售價"
+                    value={row.price}
+                    onChange={(e) => {
+                      const next = [...editVariants]
+                      next[idx] = { ...next[idx], price: e.target.value }
+                      setEditVariants(next)
+                    }}
+                    className="col-span-3 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs text-emerald-400 font-mono"
+                  />
+                  <input
+                    type="number"
+                    placeholder="成本"
+                    value={row.cost}
+                    onChange={(e) => {
+                      const next = [...editVariants]
+                      next[idx] = { ...next[idx], cost: e.target.value }
+                      setEditVariants(next)
+                    }}
+                    className="col-span-3 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs text-amber-300 font-mono"
+                  />
                   <button
                     type="button"
-                    onClick={() => setShowNewBatchInput(!showNewBatchInput)}
-                    className="text-[11px] text-emerald-400 hover:underline flex items-center gap-1 cursor-pointer font-semibold"
+                    onClick={() => setEditVariants(editVariants.filter((_, i) => i !== idx))}
+                    className="col-span-1 text-slate-500 hover:text-rose-400 flex items-center justify-center cursor-pointer"
                   >
-                    <Plus className="w-3.5 h-3.5" /> {showNewBatchInput ? '取消新增' : '建立新批次'}
+                    <X className="w-3.5 h-3.5" />
                   </button>
                 </div>
+              ))}
+            </div>
 
-                {showNewBatchInput && (
-                  <div className="flex gap-2 pt-1">
-                    <input
-                      type="text"
-                      placeholder="輸入新批次名稱..."
-                      value={newBatchName}
-                      onChange={(e) => setNewBatchName(e.target.value)}
-                      className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleCreateBatch}
-                      className="px-3 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-xl text-xs font-bold transition cursor-pointer"
-                    >
-                      確認建立
-                    </button>
-                  </div>
-                )}
-
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-300">所屬批次</label>
                 <select
                   value={editBatchId}
                   onChange={(e) => setEditBatchId(e.target.value)}
-                  className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-200"
                 >
-                  {batches.filter(b => b.status !== 'ended').length === 0 ? (
-                    <option value="">目前尚無進行中的批次，請點擊上方「建立新批次」</option>
-                  ) : (
-                    batches.filter(b => b.status !== 'ended').map(b => (
-                      <option key={b.id} value={b.id}>{b.name}</option>
-                    ))
-                  )}
+                  <option value="">無指定批次</option>
+                  {batches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
                 </select>
               </div>
 
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-300">商品名稱</label>
-                <input
-                  type="text"
-                  required
-                  value={editName}
-                  onChange={(e) => setEditName(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
-                />
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-300">主分類</label>
+                <select
+                  value={editMainCategory}
+                  onChange={(e) => {
+                    const nextCat = e.target.value as 'overseas' | 'selected'
+                    setEditMainCategory(nextCat)
+                    setEditSubCategory(nextCat === 'selected' ? 'ambient' : 'limited')
+                  }}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-200"
+                >
+                  <option value="overseas">海外代購</option>
+                  <option value="selected">嚴選好物</option>
+                </select>
               </div>
+            </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-slate-300">預設售價 (NT$)</label>
-                  <input
-                    type="number"
-                    required
-                    value={editPrice}
-                    onChange={(e) => setEditPrice(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-emerald-400">預設成本 (NT$)</label>
-                  <input
-                    type="number"
-                    required
-                    value={editCost}
-                    onChange={(e) => setEditCost(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-emerald-300 font-bold focus:outline-none focus:border-emerald-400"
-                  />
-                </div>
-              </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-slate-300">商品說明</label>
+              <textarea
+                rows={2}
+                value={editDescription}
+                onChange={(e) => setEditDescription(e.target.value)}
+                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-200 resize-none"
+              />
+            </div>
 
-              <div className="space-y-2 p-3 bg-slate-950 border border-slate-800 rounded-2xl">
-                <div className="flex justify-between items-center">
-                  <label className="text-xs font-bold text-slate-200">多規格與各自價格</label>
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-slate-300">商品圖片</label>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <label className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer border border-slate-700">
+                  <Upload className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>{uploadingImg ? '上傳中...' : '選擇圖片'}</span>
+                  <input type="file" accept="image/*" onChange={handleImageUpload} className="hidden" />
+                </label>
+                <div className="flex-1 flex gap-2">
+                  <input
+                    type="url"
+                    placeholder="貼上圖片網址 https://..."
+                    value={newImageUrl}
+                    onChange={(e) => setNewImageUrl(e.target.value)}
+                    className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-200"
+                  />
                   <button
                     type="button"
-                    onClick={addEditVariantRow}
-                    className="px-2.5 py-1 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                    onClick={() => {
+                      if (!newImageUrl.trim()) return
+                      setEditImageUrls([...editImageUrls, newImageUrl.trim()])
+                      setNewImageUrl('')
+                    }}
+                    className="px-3 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold cursor-pointer"
                   >
-                    <Plus className="w-3 h-3" /> 新增規格
+                    + 新增
                   </button>
                 </div>
-
-                {editVariantRows.map((row, idx) => (
-                  <div key={idx} className="grid grid-cols-12 gap-1.5 items-center bg-slate-900 p-1.5 rounded-xl border border-slate-800">
-                    <input
-                      type="text"
-                      placeholder="規格（例：10入）"
-                      value={row.name}
-                      onChange={(e) => updateEditVariantRow(idx, 'name', e.target.value)}
-                      className="col-span-5 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs text-slate-200"
-                    />
-                    <input
-                      type="number"
-                      placeholder="售價"
-                      value={row.price}
-                      onChange={(e) => updateEditVariantRow(idx, 'price', e.target.value)}
-                      className="col-span-3 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs text-emerald-400 font-mono"
-                    />
-                    <input
-                      type="number"
-                      placeholder="成本"
-                      value={row.cost}
-                      onChange={(e) => updateEditVariantRow(idx, 'cost', e.target.value)}
-                      className="col-span-3 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs text-slate-300 font-mono"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => removeEditVariantRow(idx)}
-                      className="col-span-1 text-slate-500 hover:text-rose-400 flex items-center justify-center cursor-pointer"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ))}
               </div>
 
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-300">商品詳細說明 (選填)</label>
-                <textarea
-                  rows={2}
-                  value={editDescription}
-                  onChange={(e) => setEditDescription(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-400 resize-none"
-                />
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-xs font-bold text-slate-300">商品照片管理 (可新增多張)</label>
-                
-                <input
-                  type="file"
-                  ref={fileInputRef}
-                  onChange={handleFileChange}
-                  multiple
-                  accept="image/*"
-                  className="hidden"
-                />
-
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={uploadingImage}
-                    className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-emerald-400 border border-slate-700 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-                  >
-                    <Upload className="w-4 h-4 text-emerald-400" />
-                    {uploadingImage ? '上傳中...' : '從相簿選擇圖片'}
-                  </button>
-
-                  <div className="flex flex-1 gap-2">
-                    <input
-                      type="url"
-                      placeholder="或貼上圖片網址 https://..."
-                      value={newImageUrlInput}
-                      onChange={(e) => setNewImageUrlInput(e.target.value)}
-                      className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleAddImageUrl}
-                      className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap"
-                    >
-                      + 新增
-                    </button>
-                  </div>
+              {editImageUrls.length > 0 && (
+                <div className="grid grid-cols-4 gap-2 pt-1">
+                  {editImageUrls.map((url, idx) => (
+                    <div key={idx} className="relative h-16 rounded-xl overflow-hidden border border-slate-800 bg-slate-950">
+                      <img src={url} alt="" className="w-full h-full object-cover" />
+                      <button
+                        type="button"
+                        onClick={() => setEditImageUrls(editImageUrls.filter((_, i) => i !== idx))}
+                        className="absolute top-1 right-1 bg-rose-600 text-white p-0.5 rounded-full cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
                 </div>
-
-                {editImageUrls.length > 0 && (
-                  <div className="grid grid-cols-4 gap-2 pt-2">
-                    {editImageUrls.map((url, index) => (
-                      <div key={index} className="relative group bg-slate-950 border border-slate-800 rounded-xl overflow-hidden h-20">
-                        <img src={url} alt={`預覽 ${index}`} className="w-full h-full object-cover" />
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveImage(index)}
-                          className="absolute top-1 right-1 bg-rose-600 hover:bg-rose-500 text-white p-1 rounded-full shadow transition cursor-pointer"
-                          title="刪除此張照片"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                        <span className="absolute bottom-1 left-1 bg-black/60 text-white text-[9px] px-1.5 rounded">
-                          #{index + 1} {index === 0 ? '(主圖)' : ''}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+              )}
             </div>
 
             <div className="pt-3 border-t border-slate-800 flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setEditingProduct(null)}
-                className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-bold transition cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 text-xs font-bold cursor-pointer"
               >
                 取消
               </button>
               <button
                 type="submit"
-                disabled={updating}
-                className="px-5 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black rounded-xl text-xs transition cursor-pointer shadow-md"
+                disabled={saving || uploadingImg}
+                className="px-5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black cursor-pointer"
               >
-                {updating ? '儲存中...' : '儲存修改'}
+                {saving ? '儲存中...' : '儲存修改'}
               </button>
             </div>
           </form>
