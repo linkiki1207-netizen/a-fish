@@ -46,32 +46,60 @@ const normalizeVariantsToRows = (
     if (typeof v === 'string') {
       return {
         name: v,
-        price: String(fallbackPrice || ''),
-        cost: String(fallbackCost || '')
+        price: fallbackPrice !== undefined && fallbackPrice !== null && String(fallbackPrice) !== '0' ? String(fallbackPrice) : '',
+        cost: fallbackCost !== undefined && fallbackCost !== null && String(fallbackCost) !== '0' ? String(fallbackCost) : ''
       }
     }
     return {
       name: v.name || '',
-      price: v.price !== undefined && v.price !== null && String(v.price) !== '' ? String(v.price) : String(fallbackPrice || ''),
-      cost: v.cost !== undefined && v.cost !== null && String(v.cost) !== '' ? String(v.cost) : String(fallbackCost || '')
+      price: v.price !== undefined && v.price !== null && String(v.price) !== '' ? String(v.price) : '',
+      cost: v.cost !== undefined && v.cost !== null && String(v.cost) !== '' ? String(v.cost) : ''
     }
   })
 }
 
-const buildVariantsPayload = (
-  rows: VariantRow[],
-  defaultPrice: number,
-  defaultCost: number
+const resolvePricingForSave = (
+  rawPrice: string,
+  rawCost: string,
+  rows: VariantRow[]
 ) => {
   const validRows = rows.filter((r) => r.name.trim() !== '')
-  if (validRows.length === 0) {
-    return [{ name: '單一規格', price: defaultPrice, cost: defaultCost }]
+
+  if (validRows.length > 0) {
+    const firstWithPrice = validRows.find((r) => r.price.trim() !== '')
+    const firstWithCost = validRows.find((r) => r.cost.trim() !== '')
+
+    const basePrice =
+      rawPrice.trim() !== ''
+        ? Number(rawPrice)
+        : firstWithPrice
+        ? Number(firstWithPrice.price)
+        : 0
+
+    const baseCost =
+      rawCost.trim() !== ''
+        ? Number(rawCost)
+        : firstWithCost
+        ? Number(firstWithCost.cost)
+        : 0
+
+    const variantsPayload = validRows.map((r) => ({
+      name: r.name.trim(),
+      price: r.price.trim() !== '' ? Number(r.price) : basePrice,
+      cost: r.cost.trim() !== '' ? Number(r.cost) : baseCost
+    }))
+
+    return { finalPrice: basePrice, finalCost: baseCost, variantsPayload }
   }
-  return validRows.map((r) => ({
-    name: r.name.trim(),
-    price: r.price.trim() !== '' ? Number(r.price) : defaultPrice,
-    cost: r.cost.trim() !== '' ? Number(r.cost) : defaultCost
-  }))
+
+  const singlePrice = rawPrice.trim() !== '' ? Number(rawPrice) : 0
+  const singleCost = rawCost.trim() !== '' ? Number(rawCost) : 0
+
+  return {
+    finalPrice: singlePrice,
+    finalCost: singleCost,
+    variantsPayload: [{ name: '單一規格', price: singlePrice, cost: singleCost }]
+  }
 }
 
 export default function QuickAddPage() {
@@ -90,7 +118,6 @@ export default function QuickAddPage() {
   const [price, setPrice] = useState('')
   const [cost, setCost] = useState('')
   const [stock, setStock] = useState('99')
-  // 🌟 改為支援各規格獨立售價與成本的陣列
   const [variantRows, setVariantRows] = useState<VariantRow[]>([])
   const [imageUrls, setImageUrls] = useState<string[]>([])
   const [newImageUrlInput, setNewImageUrlInput] = useState('')
@@ -315,16 +342,17 @@ export default function QuickAddPage() {
     return { batchId: null, batchName: subCategory === 'international' ? '各國連線' : '限時下單' }
   }
 
-  // 主商品預設價格（若填了規格價格，則預設取第一筆規格價格作為主價）
-  const computeDefaultPriceAndCost = (rawPrice: string, rawCost: string, rows: VariantRow[]) => {
-    const firstValid = rows.find(r => r.name.trim() !== '')
-    const finalPrice = rawPrice.trim() !== ''
-      ? Number(rawPrice)
-      : (firstValid && firstValid.price.trim() !== '' ? Number(firstValid.price) : 0)
-    const finalCost = rawCost.trim() !== ''
-      ? Number(rawCost)
-      : (firstValid && firstValid.cost.trim() !== '' ? Number(firstValid.cost) : 0)
-    return { finalPrice, finalCost }
+  const validateBeforeSave = (rawPrice: string, rows: VariantRow[]) => {
+    if (!name.trim()) {
+      alert('請輸入商品名稱')
+      return false
+    }
+    const validRows = rows.filter((r) => r.name.trim() !== '')
+    if (validRows.length === 0 && rawPrice.trim() === '') {
+      alert('單一品項請填寫「預設售價」（若為多規格商品，請在下方新增規格並填入各自售價）')
+      return false
+    }
+    return true
   }
 
   const resetFormFields = () => {
@@ -338,16 +366,12 @@ export default function QuickAddPage() {
 
   const handleDirectPublish = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!name.trim()) {
-      alert('請輸入商品名稱')
-      return
-    }
+    if (!validateBeforeSave(price, variantRows)) return
 
     setLoading(true)
     try {
       const batchInfo = resolveTargetBatchInfo()
-      const { finalPrice, finalCost } = computeDefaultPriceAndCost(price, cost, variantRows)
-      const variantsPayload = buildVariantsPayload(variantRows, finalPrice, finalCost)
+      const { finalPrice, finalCost, variantsPayload } = resolvePricingForSave(price, cost, variantRows)
 
       const productData = {
         name: name.trim(),
@@ -381,14 +405,10 @@ export default function QuickAddPage() {
   }
 
   const handleAddToDrafts = async () => {
-    if (!name.trim()) {
-      alert('請輸入商品名稱')
-      return
-    }
+    if (!validateBeforeSave(price, variantRows)) return
 
     const batchInfo = resolveTargetBatchInfo()
-    const { finalPrice, finalCost } = computeDefaultPriceAndCost(price, cost, variantRows)
-    const variantsPayload = buildVariantsPayload(variantRows, finalPrice, finalCost)
+    const { finalPrice, finalCost, variantsPayload } = resolvePricingForSave(price, cost, variantRows)
 
     const newDraftData = {
       name: name.trim(),
@@ -431,8 +451,8 @@ export default function QuickAddPage() {
   const handleOpenEditDraft = (d: DraftProduct) => {
     setEditingDraft(d)
     setEditName(d.name || '')
-    setEditPrice(String(d.price || 0))
-    setEditCost(String(d.cost || 0))
+    setEditPrice(d.price ? String(d.price) : '')
+    setEditCost(d.cost ? String(d.cost) : '')
     setEditStock(String(d.stock || 99))
     setEditVariantRows(normalizeVariantsToRows(d.variants, d.price, d.cost))
     setEditDescription(d.description || '')
@@ -451,10 +471,19 @@ export default function QuickAddPage() {
     e.preventDefault()
     if (!editingDraft) return
 
+    const validRows = editVariantRows.filter((r) => r.name.trim() !== '')
+    if (validRows.length === 0 && editPrice.trim() === '') {
+      alert('單一品項請填寫「預設售價」（若為多規格商品，請在下方新增規格並填入各自售價）')
+      return
+    }
+
     setUpdatingDraft(true)
     try {
-      const { finalPrice, finalCost } = computeDefaultPriceAndCost(editPrice, editCost, editVariantRows)
-      const variantsPayload = buildVariantsPayload(editVariantRows, finalPrice, finalCost)
+      const { finalPrice, finalCost, variantsPayload } = resolvePricingForSave(
+        editPrice,
+        editCost,
+        editVariantRows
+      )
 
       const updatedFields = {
         name: editName.trim(),
@@ -538,12 +567,16 @@ export default function QuickAddPage() {
       const payload = itemsToPublish.map(d => {
         const imgs = Array.isArray(d.image_urls) && d.image_urls.length > 0 ? d.image_urls : (d.image_url ? [d.image_url] : [])
         const rows = normalizeVariantsToRows(d.variants, d.price, d.cost)
-        const variantsPayload = buildVariantsPayload(rows, d.price, d.cost)
+        const { finalPrice, finalCost, variantsPayload } = resolvePricingForSave(
+          d.price ? String(d.price) : '',
+          d.cost ? String(d.cost) : '',
+          rows
+        )
 
         return {
           name: d.name,
-          price: d.price,
-          cost: d.cost,
+          price: finalPrice,
+          cost: finalCost,
           stock: 9999,
           variants: variantsPayload,
           image_urls: imgs,
@@ -579,12 +612,11 @@ export default function QuickAddPage() {
     }
   }
 
-  // 規格列操作小幫手
   const addVariantRow = (isEditing = false) => {
     const newRow: VariantRow = {
       name: '',
-      price: isEditing ? editPrice : price,
-      cost: isEditing ? editCost : cost
+      price: '',
+      cost: ''
     }
     if (isEditing) setEditVariantRows([...editVariantRows, newRow])
     else setVariantRows([...variantRows, newRow])
@@ -615,7 +647,7 @@ export default function QuickAddPage() {
           全方位快速上架與雲端草稿同步
         </h1>
         <p className="text-xs text-slate-400 mt-1">
-          在此填寫商品資料、各規格專屬售價與成本，快速發布至海外代購或 7-11 嚴選好物！
+          單一品項可使用上方預設售價與成本；多規格商品請在下方新增規格填寫各自售價與成本（上方改為選填）。
         </p>
       </div>
 
@@ -811,7 +843,7 @@ export default function QuickAddPage() {
               <input
                 type="text"
                 required
-                placeholder="例如：Yoku Moku 雪茄蛋捲"
+                placeholder="例如：PRESS BUTTER SAND焦糖奶油夾心餅乾"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
@@ -821,12 +853,11 @@ export default function QuickAddPage() {
             <div className="grid grid-cols-2 gap-2">
               <div className="space-y-1.5">
                 <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
-                  <DollarSign className="w-3.5 h-3.5 text-emerald-400" /> 預設售價 (NT$)
+                  <DollarSign className="w-3.5 h-3.5 text-emerald-400" /> 預設售價 (單品必填/多規格選填)
                 </label>
                 <input
                   type="number"
-                  required
-                  placeholder="0"
+                  placeholder="單品售價"
                   value={price}
                   onChange={(e) => setPrice(e.target.value)}
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
@@ -834,12 +865,11 @@ export default function QuickAddPage() {
               </div>
               <div className="space-y-1.5">
                 <label className="text-xs font-bold text-emerald-400 flex items-center gap-1.5">
-                  <DollarSign className="w-3.5 h-3.5 text-emerald-400" /> 預設成本 (NT$)
+                  <DollarSign className="w-3.5 h-3.5 text-emerald-400" /> 預設成本 (選填)
                 </label>
                 <input
                   type="number"
-                  required
-                  placeholder="0"
+                  placeholder="單品成本"
                   value={cost}
                   onChange={(e) => setCost(e.target.value)}
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-emerald-300 font-bold focus:outline-none focus:border-emerald-400"
@@ -848,13 +878,13 @@ export default function QuickAddPage() {
             </div>
           </div>
 
-          {/* 🌟 各規格獨立售價與成本設定區 */}
+          {/* 多規格與各自價格設定區 */}
           <div className="space-y-2.5 p-4 bg-slate-950/60 border border-slate-800 rounded-2xl">
             <div className="flex justify-between items-center">
               <div>
-                <label className="text-xs font-bold text-slate-200 block">多規格與各自價格（選填）</label>
+                <label className="text-xs font-bold text-slate-200 block">多規格與各自價格（多品項必填）</label>
                 <span className="text-[10px] text-slate-400">
-                  若不同規格價格不同（如 10入、20入），請新增規格並填入各自售價與成本；不填則使用上方預設價格。
+                  有多個規格（如 5入、9入、15入）請在此新增並填入各自售價與成本；單一品項可不新增。
                 </span>
               </div>
               <button
@@ -872,7 +902,7 @@ export default function QuickAddPage() {
                   <div key={idx} className="grid grid-cols-12 gap-2 items-center bg-slate-900 p-2 rounded-xl border border-slate-800">
                     <input
                       type="text"
-                      placeholder="規格名稱（例：10入）"
+                      placeholder="規格名稱（例：5入）"
                       value={row.name}
                       onChange={(e) => updateVariantRow(idx, 'name', e.target.value, false)}
                       className="col-span-5 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
@@ -1164,20 +1194,18 @@ export default function QuickAddPage() {
 
               <div className="grid grid-cols-2 gap-2">
                 <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-slate-300">預設售價 (NT$)</label>
+                  <label className="text-xs font-bold text-slate-300">預設售價 (單品必填/多規格選填)</label>
                   <input
                     type="number"
-                    required
                     value={editPrice}
                     onChange={(e) => setEditPrice(e.target.value)}
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-emerald-400">預設成本 (NT$)</label>
+                  <label className="text-xs font-bold text-emerald-400">預設成本 (選填)</label>
                   <input
                     type="number"
-                    required
                     value={editCost}
                     onChange={(e) => setEditCost(e.target.value)}
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-emerald-300 font-bold focus:outline-none focus:border-emerald-400"
@@ -1185,13 +1213,12 @@ export default function QuickAddPage() {
                 </div>
               </div>
 
-              {/* 🌟 編輯草稿時的各規格價格設定 */}
               <div className="space-y-2 p-3 bg-slate-950/70 border border-slate-800 rounded-2xl">
                 <div className="flex justify-between items-center">
                   <label className="text-xs font-bold text-slate-200">多規格與各自價格</label>
                   <button
                     type="button"
-                    onClick={() => addVariantRow(true)}
+                    onClick={addVariantRow.bind(null, true)}
                     className="px-2.5 py-1 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
                   >
                     <Plus className="w-3 h-3" /> 新增規格
@@ -1202,7 +1229,7 @@ export default function QuickAddPage() {
                   <div key={idx} className="grid grid-cols-12 gap-1.5 items-center bg-slate-900 p-1.5 rounded-xl border border-slate-800">
                     <input
                       type="text"
-                      placeholder="規格（例：10入）"
+                      placeholder="規格（例：5入）"
                       value={row.name}
                       onChange={(e) => updateVariantRow(idx, 'name', e.target.value, true)}
                       className="col-span-5 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs text-slate-200"
