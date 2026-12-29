@@ -222,7 +222,6 @@ export default function AdminOrdersPage() {
       `【一條魚選物所｜訂單與匯款通知】🐟`,
       `嗨 ${buyer}～您跟團的「${o.batchName}」採買統計完成囉！`,
       ``,
-      `📦 訂單編號：${o.order_no || o.id}`,
       `📝 已購得商品明細：`,
       ...(activeLines.length > 0 ? activeLines : ['• （無成功購得品項）']),
       ...(failedLines.length > 0 ? ['', '⚠️ 缺貨未買到品項：', ...failedLines] : []),
@@ -235,10 +234,9 @@ export default function AdminOrdersPage() {
       ...(o.couponDiscount > 0 ? [`• 優惠折抵：-NT$ ${o.couponDiscount.toLocaleString()}`] : []),
       `• 應匯款總金額：NT$ ${finalTotal.toLocaleString()}`,
       ``,
-      `👉 下一步請至會員中心「我的訂單」→ 點擊「匯款與填寫取件門市」，完成匯款並回報後五碼與取貨門市：`,
-      `https://a-fish.vercel.app`,
-      ``,
-      `如有任何問題隨時私訊官方 LINE (@146vimco) 找魚姊姊喔 ❤️`
+      `👉 下一步請至『會員中心』儲存常用寄件資料，即可一鍵代入常用資料。接著至『查看我的訂單』→ 點擊『匯款與填寫取件門市』，完成匯款並回報後五碼與取貨門市：`,
+      `https://a-fish.vercel.app/go`,
+      ``
     ]
 
     navigator.clipboard.writeText(sections.join('\n'))
