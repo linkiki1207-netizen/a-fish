@@ -171,10 +171,6 @@ export default function AdminOrdersPage() {
     const receivable =
       ord.status === 'cancelled'
         ? 0
-        : ord.total_amount !== undefined && ord.total_amount !== null && Number(ord.total_amount) > 0
-        ? Number(ord.total_amount)
-        : ord.total_price !== undefined && ord.total_price !== null && Number(ord.total_price) > 0
-        ? Number(ord.total_price)
         : Math.max(0, subtotal + chargedShipping - couponDiscount)
 
     const orderNetProfit =
@@ -191,6 +187,7 @@ export default function AdminOrdersPage() {
       detailedItems,
       subtotal,
       chargedShipping,
+      couponDiscount,
       orderCost,
       receivable,
       orderNetProfit
@@ -202,10 +199,49 @@ export default function AdminOrdersPage() {
 
   const handleCopyNotice = (o: (typeof enrichedOrders)[number]) => {
     const buyer = o.line_name || o.buyer_name || o.customer_name || '買家'
-    const text = `【${buyer}】訂單確認\n批次：${o.batchName}\n應收金額：NT$ ${o.receivable.toLocaleString()}${
-      o.store_name ? `\n取貨門市：${o.store_name}` : ''
-    }`
-    navigator.clipboard.writeText(text)
+
+    const activeLines = o.detailedItems
+      .filter((it) => !it.isFailed)
+      .map((it) => {
+        const variantText =
+          it.variant && it.variant !== '單一規格' ? `（${it.variant}）` : ''
+        return `• ${it.name}${variantText} × ${it.qty}｜NT$ ${it.lineTotal.toLocaleString()}`
+      })
+
+    const failedLines = o.detailedItems
+      .filter((it) => it.isFailed)
+      .map((it) => {
+        const variantText =
+          it.variant && it.variant !== '單一規格' ? `（${it.variant}）` : ''
+        return `• ${it.name}${variantText} × ${it.qty}（缺貨未計入）`
+      })
+
+    const finalTotal = Math.max(0, o.subtotal + o.chargedShipping - o.couponDiscount)
+
+    const sections = [
+      `【一條魚選物所｜訂單與匯款通知】🐟`,
+      `嗨 ${buyer}～您跟團的「${o.batchName}」採買統計完成囉！`,
+      ``,
+      `📦 訂單編號：${o.order_no || o.id}`,
+      `📝 已購得商品明細：`,
+      ...(activeLines.length > 0 ? activeLines : ['• （無成功購得品項）']),
+      ...(failedLines.length > 0 ? ['', '⚠️ 缺貨未買到品項：', ...failedLines] : []),
+      ``,
+      `💰 金額明細：`,
+      `• 商品小計：NT$ ${o.subtotal.toLocaleString()}`,
+      `• 7-11 運費：NT$ ${o.chargedShipping.toLocaleString()}${
+        o.chargedShipping === 0 ? '（已達免運）' : ''
+      }`,
+      ...(o.couponDiscount > 0 ? [`• 優惠折抵：-NT$ ${o.couponDiscount.toLocaleString()}`] : []),
+      `• 應匯款總金額：NT$ ${finalTotal.toLocaleString()}`,
+      ``,
+      `👉 下一步請至會員中心「我的訂單」→ 點擊「匯款與填寫取件門市」，完成匯款並回報後五碼與取貨門市：`,
+      `https://a-fish.vercel.app`,
+      ``,
+      `如有任何問題隨時私訊官方 LINE (@146vimco) 找魚姊姊喔 ❤️`
+    ]
+
+    navigator.clipboard.writeText(sections.join('\n'))
     setCopiedOrderId(o.id)
     setTimeout(() => setCopiedOrderId(null), 2000)
   }
@@ -327,6 +363,7 @@ export default function AdminOrdersPage() {
                     <div className="text-right font-mono space-y-0.5">
                       <div className="text-[11px] text-slate-400">
                         小計 NT$ {o.subtotal.toLocaleString()} + 運費 NT$ {o.chargedShipping}
+                        {o.couponDiscount > 0 ? ` - 折抵 NT$ ${o.couponDiscount}` : ''}
                       </div>
                       <div className="text-sm font-black text-white">
                         應收：NT$ {o.receivable.toLocaleString()}
