@@ -45,6 +45,12 @@ interface Order {
   buyer_phone?: string
   store_name?: string
   note?: string
+  payment_last5?: string
+  last_five?: string
+  bank_last5?: string
+  remit_last5?: string
+  pay_last5?: string
+  payment_account?: string
   total_amount: number
   status: string
   pay_status: string
@@ -123,7 +129,6 @@ export default function AdminOrdersPage() {
     }
   }
 
-  // 反查商品與各規格的真實單件成本（避免多規格商品成本變 0）
   const resolveItemUnitCost = (item: any, pMap: Record<string, any>): number => {
     const prod =
       (item.productId && pMap[item.productId]) ||
@@ -162,7 +167,7 @@ export default function AdminOrdersPage() {
       const cleanNote = ord.note.split(' (')[0].trim()
       const found = batches.find((b) => b.name === cleanNote)
       if (found) return found.name
-      if (cleanNote) return cleanNote
+      if (cleanNote && !cleanNote.includes('折抵:')) return cleanNote
     }
     return '各國連線'
   }
@@ -191,6 +196,8 @@ export default function AdminOrdersPage() {
       batch_id?: string
       order_ids: string[]
       note: string
+      payment_last5: string
+      payment_account: string
       items: OrderItem[]
       items_subtotal: number
       shipping_fee: number
@@ -221,6 +228,19 @@ export default function AdminOrdersPage() {
       }
     }
 
+    const rawOrd = ord as any
+    const ordNote = String(ord.note || '')
+    const matchedLast5 = ordNote.match(/(?:後五碼|末五碼|帳號)[:：]?\s*([0-9]{3,5})/)?.[1] || ''
+    const ordLast5 =
+      ord.payment_last5 ||
+      ord.last_five ||
+      ord.bank_last5 ||
+      ord.remit_last5 ||
+      ord.pay_last5 ||
+      rawOrd.transfer_last5 ||
+      matchedLast5 ||
+      ''
+
     if (!groupedOrders[groupKey]) {
       groupedOrders[groupKey] = {
         key: groupKey,
@@ -231,7 +251,9 @@ export default function AdminOrdersPage() {
         batch_name: bName,
         batch_id: ord.batch_id,
         order_ids: [ord.id],
-        note: bName,
+        note: ord.note || bName,
+        payment_last5: ordLast5,
+        payment_account: ord.payment_account || '',
         items: [],
         items_subtotal: 0,
         shipping_fee: 0,
@@ -259,6 +281,15 @@ export default function AdminOrdersPage() {
       }
       if (!groupedOrders[groupKey].store_name && ord.store_name) {
         groupedOrders[groupKey].store_name = ord.store_name
+      }
+      if (!groupedOrders[groupKey].payment_last5 && ordLast5) {
+        groupedOrders[groupKey].payment_last5 = ordLast5
+      }
+      if (!groupedOrders[groupKey].payment_account && ord.payment_account) {
+        groupedOrders[groupKey].payment_account = ord.payment_account
+      }
+      if (ord.note && (!groupedOrders[groupKey].note || groupedOrders[groupKey].note === bName)) {
+        groupedOrders[groupKey].note = ord.note
       }
     }
 
@@ -296,7 +327,8 @@ export default function AdminOrdersPage() {
       g.status !== 'completed' &&
       g.status !== 'shipped' &&
       g.status !== 'archived' &&
-      g.pay_status === 'unpaid'
+      g.pay_status !== 'reported' &&
+      g.pay_status !== 'paid'
   )
   const reportedList = groupList.filter(
     (g) =>
@@ -336,6 +368,7 @@ export default function AdminOrdersPage() {
       g.line_name.toLowerCase().includes(searchKeyword.toLowerCase()) ||
       g.buyer_name.toLowerCase().includes(searchKeyword.toLowerCase()) ||
       g.store_name.toLowerCase().includes(searchKeyword.toLowerCase()) ||
+      g.payment_last5.toLowerCase().includes(searchKeyword.toLowerCase()) ||
       g.items.some((i) => i.name.toLowerCase().includes(searchKeyword.toLowerCase()))
 
     return matchBatch && matchSearch
@@ -365,13 +398,11 @@ export default function AdminOrdersPage() {
     setTimeout(() => setCopyShipId(null), 2000)
   }
 
-  // 新版複製匯款通知文案
   const copyPaymentNotice = (g: (typeof groupList)[0]) => {
     const activeLines = g.items
       .filter((it) => it.status !== 'failed')
       .map((it) => {
-        const variantLabel =
-          it.selectedVariant || it.variant
+        const variantLabel = it.selectedVariant || it.variant
         const variantText =
           variantLabel && variantLabel !== '單一規格' ? `（${variantLabel}）` : ''
         const qty = Number(it.quantity) || 1
@@ -716,7 +747,7 @@ export default function AdminOrdersPage() {
         <Search className="w-5 h-5 text-slate-400 absolute left-4 top-4" />
         <input
           type="text"
-          placeholder="搜尋買家 LINE 暱稱、真實姓名、手機或 7-11 門市..."
+          placeholder="搜尋買家 LINE 暱稱、真實姓名、手機、末五碼或 7-11 門市..."
           value={searchKeyword}
           onChange={(e) => setSearchKeyword(e.target.value)}
           className="w-full bg-slate-900 border border-slate-800 rounded-2xl pl-12 pr-4 py-3.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-400"
@@ -733,9 +764,6 @@ export default function AdminOrdersPage() {
         <div className="space-y-5">
           {filteredList.map((g) => {
             const isCompleted = g.status === 'completed'
-            const isShipped = g.status === 'shipped'
-            const isPaid = g.pay_status === 'paid'
-            const isReported = g.pay_status === 'reported'
 
             return (
               <div
@@ -772,6 +800,19 @@ export default function AdminOrdersPage() {
                         <MapPin className="w-3.5 h-3.5 text-slate-500" />
                         {g.store_name || '待結帳確認'}
                       </span>
+                    </div>
+
+                    {/* 核對末五碼與備註 */}
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30 font-mono font-bold">
+                        核對末五碼：{g.payment_last5 || '未填寫'}
+                      </span>
+                      {g.payment_account && (
+                        <span className="text-slate-400 font-mono">帳號：{g.payment_account}</span>
+                      )}
+                      {g.note && g.note !== g.batch_name && (
+                        <span className="text-slate-400 truncate max-w-md">備註：{g.note}</span>
+                      )}
                     </div>
                   </div>
 
