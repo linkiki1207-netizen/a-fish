@@ -45,10 +45,10 @@ interface Order {
   buyer_phone?: string
   store_name?: string
   note?: string
+  remit_last5?: string
   payment_last5?: string
   last_five?: string
   bank_last5?: string
-  remit_last5?: string
   pay_last5?: string
   payment_account?: string
   total_amount: number
@@ -230,12 +230,14 @@ export default function AdminOrdersPage() {
 
     const rawOrd = ord as any
     const ordNote = String(ord.note || '')
-    const matchedLast5 = ordNote.match(/(?:後五碼|末五碼|帳號)[:：]?\s*([0-9]{3,5})/)?.[1] || ''
+    const matchedLast5 =
+      ordNote.match(/(?:已匯款)?(?:末\s*[5五]\s*碼|後\s*[5五]\s*碼|last\s*5)\s*[:：]?\s*([0-9]{3,5})/i)?.[1] ||
+      ''
     const ordLast5 =
+      ord.remit_last5 ||
       ord.payment_last5 ||
       ord.last_five ||
       ord.bank_last5 ||
-      ord.remit_last5 ||
       ord.pay_last5 ||
       rawOrd.transfer_last5 ||
       matchedLast5 ||
@@ -722,9 +724,7 @@ export default function AdminOrdersPage() {
             全部 ({currentScopeList.length})
           </button>
           {availableBatches.map((b) => {
-            const count = currentScopeList.filter(
-              (g) => g.batch_name === b.name || g.batch_id === b.id
-            ).length
+            const count = currentScopeList.filter((g) => g.batch_name === b.name || g.batch_id === b.id).length
             return (
               <button
                 key={b.id}
@@ -810,8 +810,8 @@ export default function AdminOrdersPage() {
                       {g.payment_account && (
                         <span className="text-slate-400 font-mono">帳號：{g.payment_account}</span>
                       )}
-                      {g.note && g.note !== g.batch_name && (
-                        <span className="text-slate-400 truncate max-w-md">備註：{g.note}</span>
+                      {g.note && (
+                        <span className="text-slate-400 break-all">備註：{g.note}</span>
                       )}
                     </div>
                   </div>
