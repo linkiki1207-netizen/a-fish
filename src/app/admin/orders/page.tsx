@@ -63,6 +63,32 @@ interface Batch {
   name: string
 }
 
+const extractLast5FromOrder = (ord: any): string => {
+  const direct =
+    ord?.remit_last5 ||
+    ord?.payment_last5 ||
+    ord?.last_five ||
+    ord?.bank_last5 ||
+    ord?.pay_last5 ||
+    ord?.transfer_last5
+  if (direct && String(direct).trim() !== '') {
+    return String(direct).trim()
+  }
+
+  const note = String(ord?.note || '')
+  const patterns = [
+    /(?:已匯款)?(?:末\s*[5五]\s*碼|後\s*[5五]\s*碼|last\s*5)\s*[:：]?\s*([0-9]{3,5})/i,
+    /(?:帳號|轉帳)\s*[:：]?\s*[0-9*_-]*?([0-9]{5})\b/i,
+    /\b([0-9]{5})\b/
+  ]
+
+  for (const re of patterns) {
+    const m = note.match(re)
+    if (m?.[1]) return m[1]
+  }
+  return ''
+}
+
 export default function AdminOrdersPage() {
   const [orders, setOrders] = useState<Order[]>([])
   const [batches, setBatches] = useState<Batch[]>([])
@@ -228,20 +254,7 @@ export default function AdminOrdersPage() {
       }
     }
 
-    const rawOrd = ord as any
-    const ordNote = String(ord.note || '')
-    const matchedLast5 =
-      ordNote.match(/(?:已匯款)?(?:末\s*[5五]\s*碼|後\s*[5五]\s*碼|last\s*5)\s*[:：]?\s*([0-9]{3,5})/i)?.[1] ||
-      ''
-    const ordLast5 =
-      ord.remit_last5 ||
-      ord.payment_last5 ||
-      ord.last_five ||
-      ord.bank_last5 ||
-      ord.pay_last5 ||
-      rawOrd.transfer_last5 ||
-      matchedLast5 ||
-      ''
+    const ordLast5 = extractLast5FromOrder(ord)
 
     if (!groupedOrders[groupKey]) {
       groupedOrders[groupKey] = {
@@ -253,7 +266,7 @@ export default function AdminOrdersPage() {
         batch_name: bName,
         batch_id: ord.batch_id,
         order_ids: [ord.id],
-        note: ord.note || bName,
+        note: ord.note || '',
         payment_last5: ordLast5,
         payment_account: ord.payment_account || '',
         items: [],
@@ -290,7 +303,7 @@ export default function AdminOrdersPage() {
       if (!groupedOrders[groupKey].payment_account && ord.payment_account) {
         groupedOrders[groupKey].payment_account = ord.payment_account
       }
-      if (ord.note && (!groupedOrders[groupKey].note || groupedOrders[groupKey].note === bName)) {
+      if (ord.note && (!groupedOrders[groupKey].note || ord.note.length > groupedOrders[groupKey].note.length)) {
         groupedOrders[groupKey].note = ord.note
       }
     }
@@ -371,6 +384,7 @@ export default function AdminOrdersPage() {
       g.buyer_name.toLowerCase().includes(searchKeyword.toLowerCase()) ||
       g.store_name.toLowerCase().includes(searchKeyword.toLowerCase()) ||
       g.payment_last5.toLowerCase().includes(searchKeyword.toLowerCase()) ||
+      g.note.toLowerCase().includes(searchKeyword.toLowerCase()) ||
       g.items.some((i) => i.name.toLowerCase().includes(searchKeyword.toLowerCase()))
 
     return matchBatch && matchSearch
@@ -641,7 +655,6 @@ export default function AdminOrdersPage() {
         </div>
       </div>
 
-      {/* 5 個狀態分頁 */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-2 p-1.5 bg-slate-900 border border-slate-800 rounded-2xl max-w-4xl">
         <button
           onClick={() => {
@@ -710,7 +723,6 @@ export default function AdminOrdersPage() {
         </button>
       </div>
 
-      {/* 批次篩選 */}
       {availableBatches.length > 0 && (
         <div className="flex gap-2.5 pb-1 overflow-x-auto">
           <button
@@ -742,7 +754,6 @@ export default function AdminOrdersPage() {
         </div>
       )}
 
-      {/* 搜尋欄 */}
       <div className="relative">
         <Search className="w-5 h-5 text-slate-400 absolute left-4 top-4" />
         <input
@@ -774,7 +785,6 @@ export default function AdminOrdersPage() {
                     : 'border-slate-800 hover:border-slate-700'
                 }`}
               >
-                {/* 買家與操作列 */}
                 <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 border-b border-slate-800/80 pb-4">
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center gap-2.5">
@@ -802,21 +812,19 @@ export default function AdminOrdersPage() {
                       </span>
                     </div>
 
-                    {/* 核對末五碼與備註 */}
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30 font-mono font-bold">
+                    <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+                      <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30 font-bold">
                         核對末五碼：{g.payment_last5 || '未填寫'}
                       </span>
                       {g.payment_account && (
-                        <span className="text-slate-400 font-mono">帳號：{g.payment_account}</span>
+                        <span className="text-slate-400">帳號：{g.payment_account}</span>
                       )}
-                      {g.note && (
-                        <span className="text-slate-400 break-all">備註：{g.note}</span>
-                      )}
+                      <span className="text-slate-400 break-all">
+                        raw note: {g.note || '(空)'}
+                      </span>
                     </div>
                   </div>
 
-                  {/* 狀態按鈕群組 + 金額 */}
                   <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto justify-between lg:justify-end">
                     <div className="flex flex-wrap items-center gap-2">
                       {orderTab === 'active' && (
@@ -948,7 +956,6 @@ export default function AdminOrdersPage() {
                   </div>
                 </div>
 
-                {/* 本單商品明細 */}
                 <div className="bg-slate-950/70 border border-slate-800/80 rounded-2xl p-4 space-y-2">
                   <div className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
                     <Package className="w-3.5 h-3.5 text-emerald-400" /> 本單商品明細：
